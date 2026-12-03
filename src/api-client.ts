@@ -101,8 +101,8 @@ export class ApiClient {
   private readonly auth: string | OidcCertCredential | null;
   private readonly userAgent: string;
   private readonly timeoutMs: number;
-  /** Sent as `AGLedger-On-Behalf-Of` on POST. Every route that declares the
-   *  header is a POST, and the Server ignores it on routes that do not. */
+  /** Sent as `AGLedger-On-Behalf-Of` on the writes that seal a delegation
+   *  (see sealsDelegation); the Server refuses it on any other write. */
   private readonly onBehalfOf: DelegationToken | null;
 
   constructor(
