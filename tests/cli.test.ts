@@ -15,7 +15,7 @@
 import { describe, it, expect } from 'vitest';
 import { execFile, execSync } from 'node:child_process';
 import { createServer, type IncomingMessage, type Server } from 'node:http';
-import { generateKeyPairSync } from 'node:crypto';
+import { createHash, createPublicKey, generateKeyPairSync, verify as verifySignature } from 'node:crypto';
 import { writeFileSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -2242,6 +2242,50 @@ describe('OIDC cert cache across commands', () => {
       expect((await runAsync(['login', '--api-url', url, '--api-key', 'agl_agt_x', '--profile', 'p', '--json'], { HOME: home })).exitCode).toBe(0);
       expect((await runAsync(['logout', '--profile', 'p', '--json'], { HOME: home })).exitCode).toBe(0);
       expect(existsSync(join(home, '.agledger', 'oidc-certs'))).toBe(false);
+    } finally {
+      server.close();
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+  it('writes on a cached cert carry a body signature under that cert\'s key, as the Server checks', async () => {
+    let exchanges = 0;
+    let boundX = '';
+    const writes: number[] = [];
+    const server: Server = createServer((req: IncomingMessage, res) => {
+      let raw = '';
+      req.on('data', (c) => (raw += c));
+      req.on('end', () => {
+        res.setHeader('content-type', 'application/json');
+        if (req.url === '/v1/auth/oidc/cert') {
+          exchanges += 1;
+          boundX = (JSON.parse(raw) as { publicKeyJwk: { x: string } }).publicKeyJwk.x;
+          const now = Date.now();
+          res.writeHead(201).end(JSON.stringify({ certJws: `cert-${exchanges}`, cert: { id: `c${exchanges}`, issuedAt: new Date(now).toISOString(), expiresAt: new Date(now + 600_000).toISOString() } }));
+          return;
+        }
+        // The Server's check: the body signature verifies under the key the cert binds.
+        const hex = createHash('sha256').update(raw, 'utf8').digest('hex');
+        const ok = verifySignature(
+          null,
+          Buffer.from(`agledger.agent.sig.v1\n${hex}`, 'utf8'),
+          createPublicKey({ key: { kty: 'OKP', crv: 'Ed25519', x: boundX }, format: 'jwk' }),
+          Buffer.from(String(req.headers['x-agent-signature'] ?? ''), 'base64'),
+        );
+        writes.push(ok ? 201 : 401);
+        res.writeHead(ok ? 201 : 401).end(JSON.stringify(ok ? { id: 'r' } : { error: 'UNAUTHORIZED', message: 'X-Agent-Signature does not verify against the ephemeral cert public key over the request body hash' }));
+      });
+    });
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    const url = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+    const home = isolatedHome();
+    const env = { HOME: home, AGLEDGER_API_URL: url, AGLEDGER_OIDC_TOKEN_CMD: `printf '%s' '${JWT}'` };
+    try {
+      for (let i = 0; i < 3; i += 1) {
+        const r = await runAsync(['api', 'POST', '/v1/records', '-F', 'type=t', '--json'], env);
+        expect(r.exitCode, r.stderr).toBe(0);
+      }
+      expect(exchanges).toBe(1);
+      expect(writes).toEqual([201, 201, 201]);
     } finally {
       server.close();
       rmSync(home, { recursive: true, force: true });

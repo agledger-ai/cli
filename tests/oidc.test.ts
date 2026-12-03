@@ -702,6 +702,23 @@ describe('cert cache between commands', () => {
     }
   });
 
+  it('a write in the command that adopts the cached cert is signed under that cert\'s key', async () => {
+    const h = harness();
+    const dir = tempDir();
+    try {
+      await new ApiClient('https://api.test', new OidcCertCredential({ source: commandSource(), certCacheDir: dir })).request('GET', '/v1/auth/me');
+      // A new process: its first request is a write, and the cert comes from the cache.
+      const second = new ApiClient('https://api.test', new OidcCertCredential({ source: commandSource(), certCacheDir: dir }));
+      await second.request('POST', '/v1/records', { body: { type: 't', criteria: {} } });
+      expect(h.exchanges).toHaveLength(1);
+      const post = h.apiCalls.at(-1)!;
+      expect(authOf(post)).toBe('Bearer cert-1');
+      expect(sigVerifies(h.exchanges[0]!.publicKeyJwk as { x: string }, String(post.init.body), post.init.headers as Record<string, string>)).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('a cert past its refresh point is exchanged again and the cache replaced', async () => {
     let clock = Date.now();
     const h = harness(undefined, () => clock);

@@ -190,11 +190,13 @@ export class ApiClient {
     if (typeof this.auth === 'string') {
       headers.Authorization = `Bearer ${this.auth}`;
     }
+    // The bearer comes first: the first getToken of a process can adopt a
+    // cached cert, which brings its own key, and the body must be signed under
+    // the key of the cert sent with it.
+    const bearer = credential ? await credential.getToken(this.apiUrl) : null;
     if (credential && body !== undefined) {
       Object.assign(headers, credential.signBody(body));
     }
-
-    const bearer = credential ? await credential.getToken(this.apiUrl) : null;
     const withBearer = (token: string | null) => (token ? { ...headers, Authorization: `Bearer ${token}` } : headers);
     const first = await this.send(url, method, withBearer(bearer), body);
     if (first.status !== 401) return first;
@@ -215,6 +217,8 @@ export class ApiClient {
         // one re-exchange. A second 401 is reported as it came.
         if (!credential || !bearer) return first;
         const renewed = await credential.getToken(this.apiUrl, bearer);
+        // Signed again so the signature always pairs with the cert it rides with.
+        if (body !== undefined) Object.assign(headers, credential.signBody(body));
         return this.send(url, method, withBearer(renewed), body);
       }
     }
