@@ -571,6 +571,11 @@ export default class Verify extends BaseCommand {
     // the lines below say exactly how many were, and the PASS line speaks for
     // the Server's signatures alone.
     out.write(`       ${entryCountLine(result.entryCount, result.totalEntries, expectedEntryCount)}\n`);
+    const checkpoint = checkpointLine(result.checkpointEvidence);
+    if (checkpoint) out.write(`       ${checkpoint}\n`);
+    if (result.receipts.present > 0) {
+      out.write(`       Receipts: ${result.receipts.verified}/${result.receipts.present} verified.\n`);
+    }
     const peerLine = peerMessagesLine(result.federationWire, federationKeysGiven);
     if (peerLine) out.write(`       ${peerLine}\n`);
     const evidenceLine = evidenceBodiesLine(result.evidenceBinding);
@@ -668,6 +673,26 @@ export function peerMessagesLine(
     );
   }
   return `Peer messages: ${parts.join('; ')}.${retired}`;
+}
+
+/**
+ * What the checkpoint the export embeds showed, or null when it embeds none.
+ * The checkpoint is signed, so it holds the chain's length where the stated
+ * counts cannot.
+ */
+export function checkpointLine(cp: VerifyExportResult['checkpointEvidence']): string | null {
+  switch (cp.state) {
+    case 'absent':
+      return null;
+    case 'verified':
+      return `Checkpoint: the signed checkpoint at position ${cp.position} verified; the chain is held to it.`;
+    case 'unsigned':
+      return `Checkpoint: unsigned, at position ${cp.position}, written before the install began signing.`;
+    case 'accounted':
+      return `Checkpoint: at position ${cp.position}, signed by a key --distrusted-key sets aside; not evidence.`;
+    case 'failed':
+      return `Checkpoint: at position ${cp.position}, failed (see Broken at).`;
+  }
 }
 
 /**

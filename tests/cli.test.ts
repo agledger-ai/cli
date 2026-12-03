@@ -2065,6 +2065,33 @@ describe('agledger api: a timed-out write carries its Idempotency-Key', () => {
   });
 });
 
+describe('verify command: an embedded checkpoint and Receipts', () => {
+  const EVIDENCE = join(import.meta.dirname, 'fixtures', 'evidence-3.0.0');
+  const human = (args: string): string =>
+    execSync(`script -qec ${JSON.stringify(`node ${BIN} ${args}`)} /dev/null`, {
+      encoding: 'utf-8',
+      env: { ...process.env, HOME: tmpdir(), NO_COLOR: '1' },
+    });
+
+  it('holds the chain to the checkpoint the export embeds', () => {
+    const ok = run(`verify ${join(EVIDENCE, 'checkpoint.json')} --json`);
+    expect(ok.exitCode).toBe(0);
+    expect(JSON.parse(ok.stdout).checkpointEvidence).toEqual({ position: 3, state: 'verified' });
+    expect(human(`verify ${join(EVIDENCE, 'checkpoint.json')}`)).toContain('Checkpoint: the signed checkpoint at position 3 verified; the chain is held to it.');
+
+    const cut = run(`verify ${join(EVIDENCE, 'checkpoint-cut.json')} --json`);
+    expect(cut.exitCode).toBe(1);
+    expect(JSON.parse(cut.stdout).brokenAt.code).toBe('CHECKPOINT_ROW_MISSING');
+  });
+
+  it('verifies the Receipts of a ?receipts=true export', () => {
+    expect(human(`verify ${join(EVIDENCE, 'receipts.json')}`)).toContain('Receipts: 3/3 verified.');
+    const swapped = run(`verify ${join(EVIDENCE, 'receipts-swapped.json')} --json`);
+    expect(swapped.exitCode).toBe(1);
+    expect(JSON.parse(swapped.stdout).brokenAt.code).toBe('RECEIPT_INVALID');
+  });
+});
+
 describe('verify flagWording', () => {
   it.each([
     ['If the operator confirms it, give distrustedKeys sha256:ab@x.', 'If the operator confirms it, give --distrusted-key sha256:ab@x.'],
