@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 
+- A 429 on the OIDC cert exchange explains that each command makes one exchange, that the Server budgets exchanges per source address, and how to get past it (an agent API key, or the operator's `RATE_LIMIT_POST_OIDC_CERT` and `RATE_LIMIT_EXEMPT_IPS`).
 - `agledger verify <file>` reads the HTML audit export (`?format=html`): it verifies the JSON export the page embeds. A page with no embedded export, or with more than one, is refused with `INVALID_JSON_INPUT` (exit 2).
 
 ### Changed

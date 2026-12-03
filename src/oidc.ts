@@ -535,11 +535,16 @@ export class OidcCertCredential {
       // The Server exchanges a token id once. A token file returns the same
       // token until whatever writes it rotates it, so every CLI run after the
       // first lands here until then.
+      // Each CLI command spends one exchange, and the Server budgets
+      // exchanges per source address, not per identity.
       const reuseHint =
         res.status === 409 && this.source.kind === 'file'
           ? ` The file at ${this.source.path} still holds a token this Server has already exchanged, and each token can be exchanged once. ` +
             'Run again after the file rotates, or set AGLEDGER_OIDC_TOKEN_CMD to a command that mints a new token each run (for example `kubectl create token <service-account>`).'
-          : '';
+          : res.status === 429
+            ? ' Each CLI command makes one cert exchange, and the Server budgets exchanges per source address (by default 30 a minute), shared by every OIDC caller behind that address. ' +
+              'Wait for the window to pass, use an agent API key for bursts of commands, or ask the operator to raise RATE_LIMIT_POST_OIDC_CERT or list this host in RATE_LIMIT_EXEMPT_IPS.'
+            : '';
       throw new OidcExchangeError(
         `OIDC cert exchange failed (token from ${this.source.origin}): POST /v1/auth/oidc/cert returned ${res.status}${detail ? `: ${detail}` : ''}${reuseHint ? `.${reuseHint}` : ''}`,
         res.status,

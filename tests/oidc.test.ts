@@ -432,6 +432,20 @@ describe('exchange failures and secrecy', () => {
     );
   });
 
+  it('a 429 on the exchange says the budget is per source address and how to raise it', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => json(429, { error: 'RATE_LIMIT_EXCEEDED', detail: 'Rate limit exceeded' })),
+    );
+    const client = new ApiClient('https://api.test', new OidcCertCredential({ source: commandSource() }));
+    const err = (await client.request('GET', '/v1/auth/me').catch((e: unknown) => e)) as OidcExchangeError;
+    expect(err).toBeInstanceOf(OidcExchangeError);
+    expect(err.status).toBe(429);
+    expect(err.message).toContain('budgets exchanges per source address');
+    expect(err.message).toContain('RATE_LIMIT_POST_OIDC_CERT');
+    expect(err.message).toContain('RATE_LIMIT_EXEMPT_IPS');
+  });
+
   it('diagnostics never carry the OIDC token or the cert', async () => {
     harness();
     const events: string[] = [];
