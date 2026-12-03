@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+## [2.3.0] - 2026-12-03
+
 ### Added
 
 - `agledger verify` holds an `/audit-export` to the checkpoint it embeds and verifies the Receipts of a `?receipts=true` export. A cut below the checkpoint fails `CHECKPOINT_ROW_MISSING` whatever the export's stated counts say; a Receipt that does not prove its entry fails `RECEIPT_INVALID`. The report prints a `Checkpoint:` and a `Receipts:` line, and `--json` carries `checkpointEvidence` and `receipts`.
