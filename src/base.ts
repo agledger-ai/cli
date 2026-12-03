@@ -65,6 +65,8 @@ export const ErrorCode = {
   FILE_WRITE_ERROR: 'FILE_WRITE_ERROR',
   /** `--paginate` on a response that is not a list. */
   NOT_PAGINATED: 'NOT_PAGINATED',
+  /** A held-back stream (the bulk audit export) stayed held back past what --paginate waits for. */
+  STREAM_HELD_BACK: 'STREAM_HELD_BACK',
   TIMEOUT: 'TIMEOUT',
   NETWORK_ERROR: 'NETWORK_ERROR',
   UNKNOWN_ERROR: 'UNKNOWN_ERROR',

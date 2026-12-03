@@ -5,6 +5,9 @@ import { BaseCommand, ErrorCode, ExitCode } from '../base.js';
 import { queryParams } from '../api-client.js';
 import { parseFields, FieldParseError, type FieldInput } from '../util/field-parser.js';
 
+/** How long `--paginate` waits on a held-back stream before giving the caller the cursor to resume from. */
+const HELD_BACK = { maxWaitSeconds: 300, maxWaits: 20 };
+
 /** Whether a string holds an ASCII control character (U+0000 to U+001F, or U+007F). */
 function hasControlCharacter(text: string): boolean {
   return [...text].some((c) => {
@@ -366,6 +369,7 @@ export default class Api extends BaseCommand {
     const query: Record<string, unknown> = { ...baseQuery };
     let cursor: string | undefined;
     let prevCursor: string | undefined;
+    let heldWaits = 0;
     do {
       if (cursor) query.cursor = cursor;
       const response = await this.callApi(flags, 'GET', path, { query });
@@ -385,6 +389,30 @@ export default class Api extends BaseCommand {
       for (const item of items) {
         this.outputNdjson(item);
       }
+      // A held-back page (the bulk audit export) stopped short of entries a
+      // long transaction is still holding: the walk is not done, and its
+      // cursor resumes it after retryAfterSeconds with nothing skipped. Read
+      // as the end, an empty held-back page would cut the stream short.
+      if (page.heldBack === true) {
+        const resume = typeof page.nextCursor === 'string' && page.nextCursor !== '' ? page.nextCursor : cursor;
+        const wait = typeof page.retryAfterSeconds === 'number' && page.retryAfterSeconds >= 0 ? page.retryAfterSeconds : 5;
+        heldWaits += 1;
+        if (resume === undefined || wait > HELD_BACK.maxWaitSeconds || heldWaits > HELD_BACK.maxWaits) {
+          this.failWith(
+            ErrorCode.STREAM_HELD_BACK,
+            `GET ${path} is held back by a long-running transaction on the Server (retryAfterSeconds ${wait}); the pages written so far are complete up to that point.`,
+            ExitCode.GENERAL_ERROR,
+            resume === undefined
+              ? 'Run the same command again later.'
+              : `Resume later from where it stopped: add -F cursor=${resume} to the same command.`,
+            resume === undefined ? undefined : { cursor: resume },
+          );
+        }
+        await new Promise((r) => setTimeout(r, wait * 1000));
+        cursor = resume;
+        continue;
+      }
+      heldWaits = 0;
       if (page.hasMore === false || items.length === 0) break;
       const nextCursor = (page.nextCursor ?? page.cursor) as string | undefined;
       if (!nextCursor || nextCursor === prevCursor || nextCursor === cursor) break;

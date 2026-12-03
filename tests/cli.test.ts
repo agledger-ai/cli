@@ -2221,3 +2221,60 @@ describe('OIDC cert cache across commands', () => {
     }
   });
 });
+
+// ---------------------------------------------------------------------------
+// --paginate on a held-back stream
+// ---------------------------------------------------------------------------
+describe('agledger api --paginate: a held-back page is waited on, not read as the end', () => {
+  const runAsync = (args: string[], env: Record<string, string>) =>
+    new Promise<{ stdout: string; stderr: string; exitCode: number }>((done) => {
+      execFile('node', [BIN, ...args], { env: { ...process.env, AGLEDGER_API_KEY: 'agl_agt_t', HOME: tmpdir(), ...env }, timeout: SPAWN_TIMEOUT }, (err, stdout, stderr) => {
+        const code = (err as { code?: number } | null)?.code;
+        done({ stdout: stdout.trim(), stderr: stderr.trim(), exitCode: err ? (typeof code === 'number' ? code : 1) : 0 });
+      });
+    });
+  /** Serves page bodies by cursor; `answer` is called with the cursor and how often it has been asked for. */
+  const serve = async (answer: (cursor: string, asked: number) => unknown) => {
+    const seen: string[] = [];
+    const server: Server = createServer((req: IncomingMessage, res) => {
+      const cursor = new URL(req.url ?? '/', 'http://x').searchParams.get('cursor') ?? '';
+      seen.push(cursor);
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(answer(cursor, seen.filter((c) => c === cursor).length)));
+    });
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    return { server, seen, url: `http://127.0.0.1:${(server.address() as { port: number }).port}` };
+  };
+
+  it('resends the held-back cursor after retryAfterSeconds and streams every entry', async () => {
+    const { server, seen, url } = await serve((cursor, asked) => {
+      if (cursor === '') return { data: [{ n: 1 }], hasMore: true, nextCursor: 'c1', heldBack: true, retryAfterSeconds: 0 };
+      // The first resume is still held back, empty, and hands back its cursor; the second is past the transaction.
+      return asked === 1
+        ? { data: [], hasMore: true, nextCursor: 'c1', heldBack: true, retryAfterSeconds: 0 }
+        : { data: [{ n: 2 }, { n: 3 }], hasMore: false, heldBack: false };
+    });
+    try {
+      const result = await runAsync(['api', 'GET', '/v1/audit-vault/export', '--paginate', '--api-url', url], {});
+      expect(result.exitCode).toBe(0);
+      expect(result.stdout.split('\n').map((l) => JSON.parse(l).n)).toEqual([1, 2, 3]);
+      expect(seen).toEqual(['', 'c1', 'c1']);
+    } finally {
+      server.close();
+    }
+  });
+
+  it('gives the cursor to resume from when the Server asks for a longer wait than it will make', async () => {
+    const { server, url } = await serve(() => ({ data: [{ n: 1 }], hasMore: true, nextCursor: 'c1', heldBack: true, retryAfterSeconds: 3600 }));
+    try {
+      const result = await runAsync(['api', 'GET', '/v1/audit-vault/export', '--paginate', '--api-url', url], {});
+      expect(result.exitCode).toBe(1);
+      expect(JSON.parse(result.stdout.split('\n')[0]!).n).toBe(1);
+      const error = JSON.parse(result.stderr.split('\n').at(-1)!);
+      expect(error).toMatchObject({ code: 'STREAM_HELD_BACK', cursor: 'c1' });
+      expect(error.suggestion).toContain('-F cursor=c1');
+    } finally {
+      server.close();
+    }
+  });
+});
