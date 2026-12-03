@@ -11,8 +11,9 @@ import { getProfile, readConfig, writeConfig, type Profile } from '../util/confi
  * machine can hold credentials for several Servers.
  *
  * `--oidc` stores an OIDC token SOURCE (a command or a file path), never a
- * token, cert or key. Every later command runs the source again and exchanges
- * the token for a fresh cert held in memory for that one invocation.
+ * token, cert or key. A later command reuses the cert cached in
+ * ~/.agledger/oidc-certs until its refresh point, and otherwise runs the source
+ * again and exchanges the token for a fresh cert.
  */
 export default class Login extends BaseCommand {
   static override description =
@@ -173,11 +174,16 @@ export default class Login extends BaseCommand {
       return;
     }
 
-    const credential = this.oidcCredential(flags, {
-      source,
-      ...(agentId ? { agentId } : {}),
-      ...(agentKeysFile ? { agentKeysFile } : {}),
-    });
+    // A login verifies the token command, so it exchanges even when a cached cert would do.
+    const credential = this.oidcCredential(
+      flags,
+      {
+        source,
+        ...(agentId ? { agentId } : {}),
+        ...(agentKeysFile ? { agentKeysFile } : {}),
+      },
+      { reuseCachedCert: false },
+    );
     this.verboseLog(flags, { event: 'auth', credential: 'oidc-cert', source: source.origin, apiUrl });
 
     try {

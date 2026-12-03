@@ -293,8 +293,9 @@ its own Server.
 | Variable | What it holds |
 |---|---|
 | `AGLEDGER_OIDC_TOKEN_CMD` | A shell command whose stdout is an OIDC JWT, run on every exchange: `gcloud auth print-identity-token`, `az account get-access-token`, `vault`, `kubectl create token`, or your own script |
-| `AGLEDGER_OIDC_TOKEN_FILE` | A file holding an OIDC JWT, read on every exchange, such as a projected service-account token that Kubernetes rotates on disk. The Server exchanges each token once, so one file token serves one CLI run until the file rotates; for repeated runs, prefer a command that mints a new token |
-| `AGLEDGER_AGENT_KEYS_FILE` | Optional. A JWK Set file each cert exchange adds its public key to before the cert is used (`--agent-keys-file` on `login --oidc` stores it in the profile). Each command signs under a key pair of its own, so this file is how the agent signatures it seals are re-verified offline: `agledger verify export.json --agent-keys <file>`. Commands running at once can share one file: each takes `<file>.lock` while it adds its key. It holds public keys only |
+| `AGLEDGER_OIDC_TOKEN_FILE` | A file holding an OIDC JWT, read on every exchange, such as a projected service-account token that Kubernetes rotates on disk. The Server exchanges each token once, so one file token yields one cert, which later commands reuse from the cert cache until its refresh point; past that, the file must have rotated, so for long runs prefer a command that mints a new token |
+| `AGLEDGER_AGENT_KEYS_FILE` | Optional. A JWK Set file each cert exchange adds its public key to before the cert is used (`--agent-keys-file` on `login --oidc` stores it in the profile). Each exchange binds a key pair of its own, which every command reusing that cert signs under, so this file is how the agent signatures it seals are re-verified offline: `agledger verify export.json --agent-keys <file>`. Commands running at once can share one file: each takes `<file>.lock` while it adds its key. It holds public keys only |
+| `AGLEDGER_OIDC_CERT_CACHE` | Optional. `0`, `false` or `off` keeps the cert and its key in memory, so each command makes its own exchange and nothing is written to disk. By default they are cached between commands (below) |
 | `AGLEDGER_OIDC_AGENT_ID` | Optional. An assertion of the agent id the token binds to, sent on the exchange. It never chooses the agent: when it names a different one, or the token binds none, the Server refuses the exchange with 403 `CERT_AGENT_BINDING_MISMATCH` rather than issue a cert for an agent you did not expect. Leave it unset unless you want that check |
 
 ```bash
@@ -305,7 +306,7 @@ export AGLEDGER_OIDC_TOKEN_CMD='gcloud auth print-identity-token --audiences=agl
 # Shows the account and the cert the Server issued: agent, issuer, subject, scopes, expiry
 agledger auth
 
-# Every call now exchanges a fresh token for a cert; nothing is written to disk
+# The first call exchanges a fresh token for a cert; later calls reuse it until its refresh point
 agledger api POST /v1/records -F type=notarize-generic-v1 -F criteria.summary='nightly reconciliation'
 
 # Or store the token source (never a token) in a profile
@@ -315,12 +316,13 @@ agledger login --oidc --oidc-token-cmd 'gcloud auth print-identity-token --audie
 What the CLI does with it:
 
 - **A fresh token per exchange.** The Server accepts each token id once, so the source is called again for every exchange and a token is never reused or cached.
-- **The key stays in memory.** Each invocation generates an Ed25519 key pair, proves possession of it in the exchange, and discards it on exit. The cert and the private key are never written anywhere; the public key is, to `AGLEDGER_AGENT_KEYS_FILE` when you set one, and `login --oidc` and `auth` print it as `publicKeyJwk`; `login --oidc` stores only the command or the file path. A token command is verified at login with one exchange; a token file is only checked to hold a JWT, because exchanging it would spend the token the next command needs until the file rotates.
+- **A key per cert.** Each exchange generates an Ed25519 key pair and proves possession of it. The public key goes to `AGLEDGER_AGENT_KEYS_FILE` when you set one, and `login --oidc` and `auth` print it as `publicKeyJwk`; `login --oidc` stores only the command or the file path. A token command is verified at login with one exchange; a token file is only checked to hold a JWT, because exchanging it would spend the token the next command needs until the file rotates.
+- **The cert is cached between commands.** The cert and the private key it binds are kept in `~/.agledger/oidc-certs/` (directory 0700, each file 0600), one file per Server, token source, agent id and keys file, and reused by later commands until half the cert's lifetime has passed (600 seconds is the Server's default lifetime), as the AWS CLI, gcloud and kubectl cache short-lived credentials. A cache file that others can read or write, or that another user owns, is ignored. `logout` deletes the cache; `AGLEDGER_OIDC_CERT_CACHE=0` turns it off.
 - **Signed writes.** Every request with a body carries `X-Agent-Signature` over the SHA-256 of the exact bytes sent, so the chain entry records the agent's own signature in `on_behalf_of.agent_signature`, not only the Server's.
-- **One exchange per command.** Because the cert stays in memory, each command makes its own exchange. The Server budgets exchanges per source address (by default 30 a minute; the operator sets `RATE_LIMIT_POST_OIDC_CERT`, and `RATE_LIMIT_EXEMPT_IPS` lifts it), shared by every OIDC caller behind that address, so a burst of scripted commands from one host can meet 429 on the exchange. For bursts, use an agent API key, or the SDK, which keeps one cert for a whole process.
-- **Refresh.** The cert is re-exchanged once half its lifetime has passed, and once more if the Server answers 401 to it, before the error is reported.
+- **The exchange budget.** The Server budgets exchanges per source address (by default 30 a minute; the operator sets `RATE_LIMIT_POST_OIDC_CERT`, and `RATE_LIMIT_EXEMPT_IPS` lifts it), shared by every OIDC caller behind that address. The cert cache keeps a run of commands to one exchange per cert; with the cache off, each command makes its own and a burst from one host can meet 429.
+- **Refresh.** The cert is re-exchanged once half its lifetime has passed, and once more if the Server answers 401 to it (a cached cert the Server refuses is deleted), before the error is reported.
 - **Failures name the source.** A token command that exits non-zero fails with `OIDC_TOKEN_SOURCE_FAILED` (exit 3), naming the variable and carrying the command's stderr. A refused exchange fails with `OIDC_EXCHANGE_FAILED` and forwards the Server's error, including its `recoveryHint`.
-- **`--verbose`** prints which credential a command used and each exchange (cert id, agent, subject, expiry) as JSON lines on stderr. It never prints a key, token or cert.
+- **`--verbose`** prints which credential a command used, each exchange (cert id, agent, subject, expiry) and each reuse of a cached cert as JSON lines on stderr. It never prints a key, token or cert.
 
 ### Working on behalf of someone
 

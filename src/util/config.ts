@@ -40,6 +40,11 @@ export function configPath(): string {
   return join(configDir(), 'config.json');
 }
 
+/** Where OIDC certs and the keys they bind are kept between commands (0700; each file 0600). */
+export function certCacheDir(): string {
+  return join(configDir(), 'oidc-certs');
+}
+
 /** The config file exists but cannot be read as a profile store. Never replaced silently. */
 export class ConfigFileError extends Error {
   constructor(

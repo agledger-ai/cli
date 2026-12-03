@@ -3,16 +3,19 @@
  * Server-signed cert (`POST /v1/auth/oidc/cert`) and signs request bodies with
  * the key bound to it.
  *
- * Nothing here touches disk except reading a token file the operator named.
- * The Ed25519 key pair lives in memory for the life of one credential (one CLI
- * invocation), and the cert is cached in memory only. The token source is
- * called for EVERY exchange: the Server refuses a token id it has already
- * exchanged (409), so a token is never reused.
+ * The Server budgets exchanges per source address, so the cert is reused
+ * across invocations: with a `certCacheDir`, each exchanged cert is written
+ * there with the Ed25519 private key it binds (mode 0600, in a 0700 directory)
+ * and read back by the next command until its refresh point, as the AWS CLI,
+ * gcloud and kubectl cache short-lived credentials. Without one, the key pair
+ * and the cert live in memory for one invocation. The token source is called
+ * for EVERY exchange: the Server refuses a token id it has already exchanged
+ * (409), so a token is never reused.
  */
 
 import { spawn } from 'node:child_process';
-import { createHash, generateKeyPairSync, sign, type KeyObject } from 'node:crypto';
-import { link, open, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, sign, type KeyObject } from 'node:crypto';
+import { chmod, link, mkdir, open, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 
 /** Env vars the CLI reads a token source from. The MCP server reads the same names. */
@@ -22,6 +25,8 @@ export const OIDC_ENV = {
   AGENT_ID: 'AGLEDGER_OIDC_AGENT_ID',
   /** A JWK Set file every cert exchange adds its public key to, for `agledger verify --agent-keys`. */
   AGENT_KEYS_FILE: 'AGLEDGER_AGENT_KEYS_FILE',
+  /** `0`, `false` or `off` keeps the cert and its key in memory only (one exchange per command). */
+  CERT_CACHE: 'AGLEDGER_OIDC_CERT_CACHE',
 } as const;
 
 /**
@@ -218,6 +223,13 @@ export interface OidcCertCredentialOptions {
   agentKeysFile?: string;
   /** Re-exchange once this fraction of the cert's lifetime has passed. Default 0.5. */
   refreshFraction?: number;
+  /**
+   * A directory to keep the exchanged cert in between invocations, with the
+   * private key it binds (see {@link OidcCertCredential}). Unset: memory only.
+   */
+  certCacheDir?: string;
+  /** Read a cached cert before exchanging. Default true; `login` sets false so it really exchanges. */
+  reuseCachedCert?: boolean;
   /** Diagnostics sink for --verbose. Never receives a token, cert or key. */
   log?: (event: Record<string, unknown>) => void;
   /** Injectable for tests. */
@@ -394,8 +406,11 @@ export class OidcCertCredential {
   private readonly fetchImpl: typeof fetch;
   private readonly userAgent: string;
   private readonly timeoutMs: number;
-  private readonly privateKey: KeyObject;
-  private readonly publicKeyX: string;
+  private readonly certCacheDir: string | undefined;
+  private readonly reuseCachedCert: boolean;
+  private privateKey: KeyObject;
+  private publicKeyX: string;
+  private cacheRead = false;
 
   private certJws: string | null = null;
   private certInfo: CertInfo | null = null;
@@ -415,6 +430,8 @@ export class OidcCertCredential {
     this.fetchImpl = options.fetch ?? ((...args) => fetch(...args));
     this.userAgent = options.userAgent ?? 'agledger-cli';
     this.timeoutMs = options.timeoutMs ?? 30_000;
+    this.certCacheDir = options.certCacheDir || undefined;
+    this.reuseCachedCert = options.reuseCachedCert ?? true;
     const { publicKey, privateKey } = generateKeyPairSync('ed25519');
     this.privateKey = privateKey;
     const jwk = publicKey.export({ format: 'jwk' });
@@ -448,7 +465,13 @@ export class OidcCertCredential {
    * instead of exchanging again.
    */
   async getToken(baseUrl: string, rejected?: string): Promise<string> {
+    if (!this.cacheRead) {
+      this.cacheRead = true;
+      if (this.reuseCachedCert) await this.adoptCachedCert(baseUrl);
+    }
     const forced = rejected !== undefined && rejected === this.certJws;
+    // The Server refused the cached cert (revoked, or its key rotated): never offer it again.
+    if (forced) await this.dropCachedCert(baseUrl);
     if (!forced && this.certJws !== null && this.now() < this.refreshAt) return this.certJws;
     if (!this.inflight) {
       const reason = forced ? 'rejected-401' : this.certJws === null ? 'initial' : 'refresh-point';
@@ -542,8 +565,8 @@ export class OidcCertCredential {
           ? ` The file at ${this.source.path} still holds a token this Server has already exchanged, and each token can be exchanged once. ` +
             'Run again after the file rotates, or set AGLEDGER_OIDC_TOKEN_CMD to a command that mints a new token each run (for example `kubectl create token <service-account>`).'
           : res.status === 429
-            ? ' Each CLI command makes one cert exchange, and the Server budgets exchanges per source address (by default 30 a minute), shared by every OIDC caller behind that address. ' +
-              'Wait for the window to pass, use an agent API key for bursts of commands, or ask the operator to raise RATE_LIMIT_POST_OIDC_CERT or list this host in RATE_LIMIT_EXEMPT_IPS.'
+            ? ' The Server budgets cert exchanges per source address (by default 30 a minute), shared by every OIDC caller behind that address. ' +
+              `Wait for the window to pass, leave the cert cache on (${OIDC_ENV.CERT_CACHE} unset) so commands reuse one cert, use an agent API key, or ask the operator to raise RATE_LIMIT_POST_OIDC_CERT or list this host in RATE_LIMIT_EXEMPT_IPS.`
             : '';
       throw new OidcExchangeError(
         `OIDC cert exchange failed (token from ${this.source.origin}): POST /v1/auth/oidc/cert returned ${res.status}${detail ? `: ${detail}` : ''}${reuseHint ? `.${reuseHint}` : ''}`,
@@ -597,8 +620,112 @@ export class OidcCertCredential {
       expiresAt: out.cert.expiresAt,
       ...(this.agentKeysFile !== undefined ? { agentKeysFile: this.agentKeysFile } : {}),
     });
+    await this.storeCachedCert(baseUrl);
     return out.certJws;
   }
+
+  /** The cache file for this Server, token source, agent and keys file: any of them changing means a different cert. */
+  private cachePath(baseUrl: string): string | undefined {
+    if (this.certCacheDir === undefined) return undefined;
+    const identity = JSON.stringify([
+      baseUrl,
+      this.source.kind,
+      this.source.kind === 'command' ? this.source.command : this.source.path,
+      this.agentId ?? null,
+      this.agentKeysFile ?? null,
+    ]);
+    return join(this.certCacheDir, `${createHash('sha256').update(identity).digest('hex').slice(0, 32)}.json`);
+  }
+
+  /**
+   * Take the cached cert and its key when one is there and still before its
+   * refresh point. A file anyone else can read or write, or one this user
+   * does not own, is ignored, as ssh ignores such a key; so is anything that
+   * does not parse or whose key does not match.
+   */
+  private async adoptCachedCert(baseUrl: string): Promise<void> {
+    const path = this.cachePath(baseUrl);
+    if (path === undefined) return;
+    try {
+      const info = await stat(path);
+      const uid = process.getuid?.();
+      if ((info.mode & 0o077) !== 0 || (uid !== undefined && info.uid !== uid)) {
+        this.log({ event: 'oidc-cert-cache-ignored', reason: 'the cache file is readable or writable by others, or owned by another user', path });
+        return;
+      }
+      const entry = JSON.parse(await readFile(path, 'utf8')) as Record<string, unknown>;
+      if (
+        entry.v !== 1 ||
+        typeof entry.certJws !== 'string' ||
+        entry.cert === null ||
+        typeof entry.cert !== 'object' ||
+        typeof entry.privateKeyPkcs8 !== 'string' ||
+        typeof entry.refreshAt !== 'number' ||
+        typeof entry.expiresAt !== 'number'
+      ) {
+        return;
+      }
+      if (this.now() >= entry.refreshAt || this.now() >= entry.expiresAt) return;
+      const privateKey = createPrivateKey({ key: Buffer.from(entry.privateKeyPkcs8, 'base64'), format: 'der', type: 'pkcs8' });
+      const jwk = createPublicKey(privateKey).export({ format: 'jwk' });
+      if (privateKey.asymmetricKeyType !== 'ed25519' || typeof jwk.x !== 'string') return;
+      this.privateKey = privateKey;
+      this.publicKeyX = jwk.x;
+      this.certJws = entry.certJws;
+      this.certInfo = entry.cert as CertInfo;
+      this.refreshAt = entry.refreshAt;
+      this.expiresAt = entry.expiresAt;
+      this.log({
+        event: 'oidc-cert-reused',
+        source: this.source.origin,
+        certId: this.certInfo.id,
+        agentId: this.certInfo.agentId,
+        expiresAt: this.certInfo.expiresAt,
+      });
+    } catch {
+      // No cache file, or one that cannot be used: exchange as if there were none.
+    }
+  }
+
+  /** Write the current cert and its key, 0600, through a temp file and a rename. A failure costs only the reuse. */
+  private async storeCachedCert(baseUrl: string): Promise<void> {
+    const path = this.cachePath(baseUrl);
+    if (path === undefined || this.certJws === null || this.refreshAt === 0) return;
+    const dir = dirname(path);
+    const temp = join(dir, `.${process.pid}.${Date.now()}.cert.tmp`);
+    try {
+      await mkdir(dir, { recursive: true, mode: 0o700 });
+      await chmod(dir, 0o700);
+      const entry = {
+        v: 1,
+        certJws: this.certJws,
+        cert: this.certInfo,
+        privateKeyPkcs8: this.privateKey.export({ format: 'der', type: 'pkcs8' }).toString('base64'),
+        refreshAt: this.refreshAt,
+        expiresAt: this.expiresAt,
+      };
+      const handle = await open(temp, 'wx', 0o600);
+      try {
+        await handle.writeFile(JSON.stringify(entry));
+      } finally {
+        await handle.close();
+      }
+      await rename(temp, path);
+    } catch (err) {
+      await rm(temp, { force: true }).catch(() => {});
+      this.log({ event: 'oidc-cert-cache-write-failed', path, reason: (err as NodeJS.ErrnoException).code ?? String(err) });
+    }
+  }
+
+  private async dropCachedCert(baseUrl: string): Promise<void> {
+    const path = this.cachePath(baseUrl);
+    if (path !== undefined) await rm(path, { force: true }).catch(() => {});
+  }
+}
+
+/** Delete every cached cert under `dir`. `logout` calls it; nothing else needs to. */
+export async function clearCertCache(dir: string): Promise<void> {
+  await rm(dir, { recursive: true, force: true });
 }
 
 /**

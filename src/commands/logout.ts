@@ -1,10 +1,11 @@
 import { Flags } from '../cli/index.js';
 import { BaseCommand, ErrorCode, ExitCode } from '../base.js';
-import { getProfile, readConfig, writeConfig } from '../util/config.js';
+import { certCacheDir, getProfile, readConfig, writeConfig } from '../util/config.js';
+import { clearCertCache } from '../oidc.js';
 
 export default class Logout extends BaseCommand {
   static override description =
-    'Remove a stored profile from ~/.agledger/config.json: the active profile, the one named by --profile, or every profile with --all. Exits 2 when there is no such profile to remove. Removing the active profile leaves none active: pick another with `config use`.';
+    'Remove a stored profile from ~/.agledger/config.json: the active profile, the one named by --profile, or every profile with --all. Also deletes the OIDC certs cached in ~/.agledger/oidc-certs. Exits 2 when there is no such profile to remove. Removing the active profile leaves none active: pick another with `config use`.';
 
   static override examples = [
     'agledger logout',
@@ -33,6 +34,7 @@ export default class Logout extends BaseCommand {
         );
       }
       writeConfig({ profiles: {} });
+      await clearCertCache(certCacheDir());
       this.output({ loggedOut: true, removedProfiles: removed });
       return;
     }
@@ -65,6 +67,8 @@ export default class Logout extends BaseCommand {
     const wasActive = config.activeProfile === name;
     if (wasActive) delete config.activeProfile;
     writeConfig(config);
+    // Cached certs are not filed by profile; dropping them all costs the next command one exchange.
+    await clearCertCache(certCacheDir());
     const remaining = Object.keys(config.profiles);
     this.output({
       loggedOut: true,

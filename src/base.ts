@@ -23,7 +23,7 @@ import {
   OidcTokenSourceError,
   type OidcTokenSource,
 } from './oidc.js';
-import { ConfigFileError, getProfile, readConfig, type Profile } from './util/config.js';
+import { ConfigFileError, certCacheDir, getProfile, readConfig, type Profile } from './util/config.js';
 
 /** Semantic exit codes for agent consumption. Stable across releases. */
 export const ExitCode = {
@@ -426,13 +426,21 @@ export abstract class BaseCommand extends Command {
     }
   }
 
-  /** Build a cert credential for one invocation. Its key pair never leaves memory. */
+  /**
+   * Build a cert credential for one invocation. The cert and its key are kept
+   * in ~/.agledger/oidc-certs between commands unless AGLEDGER_OIDC_CERT_CACHE
+   * turns that off; `reuseCachedCert: false` exchanges regardless.
+   */
   protected oidcCredential(
     flags: { verbose?: boolean },
     credential: { source: OidcTokenSource; agentId?: string; agentKeysFile?: string },
+    options: { reuseCachedCert?: boolean } = {},
   ): OidcCertCredential {
+    const cacheOff = /^(0|false|off|no)$/i.test(process.env[OIDC_ENV.CERT_CACHE]?.trim() ?? '');
     return new OidcCertCredential({
       source: credential.source,
+      ...(cacheOff ? {} : { certCacheDir: certCacheDir() }),
+      ...(options.reuseCachedCert === false ? { reuseCachedCert: false } : {}),
       ...(credential.agentId ? { agentId: credential.agentId } : {}),
       ...(credential.agentKeysFile ? { agentKeysFile: credential.agentKeysFile } : {}),
       userAgent: `agledger-cli/${this.config.version}`,

@@ -3,9 +3,9 @@
  * 401 retry, and agent body signing. Every network call is a stubbed fetch.
  */
 import { createHash, createPublicKey, verify } from 'node:crypto';
-import { existsSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ApiClient } from '../src/api-client.js';
 import { execSync } from 'node:child_process';
@@ -441,7 +441,8 @@ describe('exchange failures and secrecy', () => {
     const err = (await client.request('GET', '/v1/auth/me').catch((e: unknown) => e)) as OidcExchangeError;
     expect(err).toBeInstanceOf(OidcExchangeError);
     expect(err.status).toBe(429);
-    expect(err.message).toContain('budgets exchanges per source address');
+    expect(err.message).toContain('budgets cert exchanges per source address');
+    expect(err.message).toContain('AGLEDGER_OIDC_CERT_CACHE');
     expect(err.message).toContain('RATE_LIMIT_POST_OIDC_CERT');
     expect(err.message).toContain('RATE_LIMIT_EXEMPT_IPS');
   });
@@ -661,5 +662,135 @@ describe('token command bounds', () => {
       origin: 'AGLEDGER_OIDC_TOKEN_CMD',
     };
     await expect(fetchOidcToken(source)).rejects.toThrow(/printed more than 64 KiB/);
+  });
+});
+
+describe('cert cache between commands', () => {
+  const tempDir = () => mkdtempSync(join(tmpdir(), 'agl-cert-cache-'));
+  const cachedFiles = (dir: string) => (existsSync(dir) ? readdirSync(dir).filter((f) => f.endsWith('.json')) : []);
+  const sigVerifies = (jwk: { x: string }, body: string, headers: Record<string, string>) => {
+    const hex = createHash('sha256').update(body, 'utf8').digest('hex');
+    return verify(
+      null,
+      Buffer.from(`agledger.agent.sig.v1\n${hex}`, 'utf8'),
+      createPublicKey({ key: { kty: 'OKP', crv: 'Ed25519', x: jwk.x }, format: 'jwk' }),
+      Buffer.from(headers['X-Agent-Signature']!, 'base64'),
+    );
+  };
+
+  it('a second command reuses the cert and signs under the key the cert binds', async () => {
+    const h = harness();
+    const dir = join(tempDir(), 'oidc-certs');
+    try {
+      const first = new OidcCertCredential({ source: commandSource(), certCacheDir: dir });
+      await new ApiClient('https://api.test', first).request('GET', '/v1/auth/me');
+      const second = new OidcCertCredential({ source: commandSource(), certCacheDir: dir });
+      await new ApiClient('https://api.test', second).request('GET', '/v1/auth/me');
+
+      expect(h.exchanges).toHaveLength(1);
+      expect(h.apiCalls.map(authOf)).toEqual(['Bearer cert-1', 'Bearer cert-1']);
+      const bound = h.exchanges[0]!.publicKeyJwk as { x: string };
+      expect(second.publicKeyJwk.x).toBe(bound.x);
+      expect(sigVerifies(bound, '{"a":1}', second.signBody('{"a":1}'))).toBe(true);
+      expect(second.cert?.id).toBe('cert-id-1');
+
+      expect(statSync(dir).mode & 0o777).toBe(0o700);
+      const [file] = cachedFiles(dir);
+      expect(statSync(join(dir, file!)).mode & 0o777).toBe(0o600);
+    } finally {
+      rmSync(dirname(dir), { recursive: true, force: true });
+    }
+  });
+
+  it('a cert past its refresh point is exchanged again and the cache replaced', async () => {
+    let clock = Date.now();
+    const h = harness(undefined, () => clock);
+    const dir = tempDir();
+    try {
+      const opts = { source: commandSource(), certCacheDir: dir, now: () => clock };
+      await new ApiClient('https://api.test', new OidcCertCredential(opts)).request('GET', '/v1/auth/me');
+      clock += 61_000; // past half of the 120 s lifetime
+      await new ApiClient('https://api.test', new OidcCertCredential(opts)).request('GET', '/v1/auth/me');
+      expect(h.exchanges).toHaveLength(2);
+      await new ApiClient('https://api.test', new OidcCertCredential(opts)).request('GET', '/v1/auth/me');
+      expect(h.exchanges).toHaveLength(2);
+      expect(cachedFiles(dir)).toHaveLength(1);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('a cached cert the Server refuses with 401 is dropped and replaced by one exchange', async () => {
+    let refuse = false;
+    const h = harness((_url, init) =>
+      refuse && (init.headers as Record<string, string>).Authorization === 'Bearer cert-1' ? json(401, { error: 'UNAUTHORIZED' }) : json(200, {}),
+    );
+    const dir = tempDir();
+    try {
+      await new ApiClient('https://api.test', new OidcCertCredential({ source: commandSource(), certCacheDir: dir })).request('GET', '/v1/auth/me');
+      refuse = true; // cert-1 is revoked on the Server
+      const res = await new ApiClient('https://api.test', new OidcCertCredential({ source: commandSource(), certCacheDir: dir })).request('GET', '/v1/auth/me');
+      expect(res.ok).toBe(true);
+      expect(h.exchanges).toHaveLength(2);
+      expect(h.apiCalls.map(authOf)).toEqual(['Bearer cert-1', 'Bearer cert-1', 'Bearer cert-2']);
+      const next = new OidcCertCredential({ source: commandSource(), certCacheDir: dir });
+      expect(await next.getToken('https://api.test')).toBe('cert-2');
+      expect(h.exchanges).toHaveLength(2);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('ignores a cache file others can read, and one written for another source, Server or agent', async () => {
+    const h = harness();
+    const dir = tempDir();
+    try {
+      await new ApiClient('https://api.test', new OidcCertCredential({ source: commandSource(), certCacheDir: dir })).request('GET', '/v1/auth/me');
+      await new ApiClient('https://other.test', new OidcCertCredential({ source: commandSource(), certCacheDir: dir })).request('GET', '/v1/auth/me');
+      await new ApiClient('https://api.test', new OidcCertCredential({ source: commandSource(jwtFor('agent-2')), certCacheDir: dir })).request('GET', '/v1/auth/me');
+      await new ApiClient('https://api.test', new OidcCertCredential({ source: commandSource(), agentId: 'x', certCacheDir: dir })).request('GET', '/v1/auth/me');
+      expect(h.exchanges).toHaveLength(4);
+      expect(cachedFiles(dir)).toHaveLength(4);
+
+      for (const f of cachedFiles(dir)) chmodSync(join(dir, f), 0o644);
+      const events: Array<Record<string, unknown>> = [];
+      await new ApiClient('https://api.test', new OidcCertCredential({ source: commandSource(), certCacheDir: dir, log: (e) => events.push(e) })).request('GET', '/v1/auth/me');
+      expect(h.exchanges).toHaveLength(5);
+      expect(events.map((e) => e.event)).toContain('oidc-cert-cache-ignored');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('reuseCachedCert false exchanges anyway and refreshes the cache; no certCacheDir writes nothing', async () => {
+    const h = harness();
+    const dir = tempDir();
+    try {
+      await new ApiClient('https://api.test', new OidcCertCredential({ source: commandSource(), certCacheDir: dir })).request('GET', '/v1/auth/me');
+      await new ApiClient('https://api.test', new OidcCertCredential({ source: commandSource(), certCacheDir: dir, reuseCachedCert: false })).request('GET', '/v1/auth/me');
+      expect(h.exchanges).toHaveLength(2);
+      const next = new OidcCertCredential({ source: commandSource(), certCacheDir: dir });
+      expect(await next.getToken('https://api.test')).toBe('cert-2');
+
+      const memoryOnly = tempDir();
+      await new ApiClient('https://api.test', new OidcCertCredential({ source: commandSource() })).request('GET', '/v1/auth/me');
+      expect(readdirSync(memoryOnly)).toEqual([]);
+      rmSync(memoryOnly, { recursive: true, force: true });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('a corrupt cache file is exchanged over', async () => {
+    const h = harness();
+    const dir = tempDir();
+    try {
+      await new ApiClient('https://api.test', new OidcCertCredential({ source: commandSource(), certCacheDir: dir })).request('GET', '/v1/auth/me');
+      for (const f of cachedFiles(dir)) writeFileSync(join(dir, f), '{not json', { mode: 0o600 });
+      await new ApiClient('https://api.test', new OidcCertCredential({ source: commandSource(), certCacheDir: dir })).request('GET', '/v1/auth/me');
+      expect(h.exchanges).toHaveLength(2);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

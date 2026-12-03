@@ -16,7 +16,7 @@ import { describe, it, expect } from 'vitest';
 import { execFile, execSync } from 'node:child_process';
 import { createServer, type IncomingMessage, type Server } from 'node:http';
 import { generateKeyPairSync } from 'node:crypto';
-import { writeFileSync, mkdtempSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
+import { writeFileSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
@@ -2166,6 +2166,58 @@ describe('verify command: the HTML audit export (?format=html)', () => {
       expect(parseJson(twoResult).message).toContain('2 <script id="agledger-audit-export"> elements');
     } finally {
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The OIDC cert is reused across commands
+// ---------------------------------------------------------------------------
+describe('OIDC cert cache across commands', () => {
+  const runAsync = (args: string[], env: Record<string, string>) =>
+    new Promise<{ stdout: string; stderr: string; exitCode: number }>((done) => {
+      execFile('node', [BIN, ...args], { env: { ...process.env, AGLEDGER_API_KEY: '', ...env }, timeout: SPAWN_TIMEOUT }, (err, stdout, stderr) => {
+        const code = (err as { code?: number } | null)?.code;
+        done({ stdout: stdout.trim(), stderr: stderr.trim(), exitCode: err ? (typeof code === 'number' ? code : 1) : 0 });
+      });
+    });
+  const b64url = (s: string) => Buffer.from(s).toString('base64url');
+  const JWT = `${b64url('{"alg":"RS256"}')}.${b64url('{"sub":"agent-1"}')}.c2ln`;
+
+  it('two commands make one exchange; AGLEDGER_OIDC_CERT_CACHE=0 makes one each; logout clears it', async () => {
+    let exchanges = 0;
+    const server: Server = createServer((req: IncomingMessage, res) => {
+      res.writeHead(req.url === '/v1/auth/oidc/cert' ? 201 : 200, { 'content-type': 'application/json' });
+      if (req.url === '/v1/auth/oidc/cert') {
+        exchanges += 1;
+        const now = Date.now();
+        res.end(JSON.stringify({ certJws: `cert-${exchanges}`, cert: { id: `c${exchanges}`, issuedAt: new Date(now).toISOString(), expiresAt: new Date(now + 600_000).toISOString() } }));
+        return;
+      }
+      res.end(JSON.stringify({ auth: req.headers.authorization }));
+    });
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    const url = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+    const home = isolatedHome();
+    const env = { HOME: home, AGLEDGER_API_URL: url, AGLEDGER_OIDC_TOKEN_CMD: `printf '%s' '${JWT}'` };
+    try {
+      const first = await runAsync(['api', 'GET', '/v1/auth/me', '--json'], env);
+      const second = await runAsync(['api', 'GET', '/v1/auth/me', '--json'], env);
+      expect([first.exitCode, second.exitCode]).toEqual([0, 0]);
+      expect(JSON.parse(second.stdout).auth).toBe('Bearer cert-1');
+      expect(exchanges).toBe(1);
+
+      await runAsync(['api', 'GET', '/v1/auth/me', '--json'], { ...env, AGLEDGER_OIDC_CERT_CACHE: '0' });
+      await runAsync(['api', 'GET', '/v1/auth/me', '--json'], { ...env, AGLEDGER_OIDC_CERT_CACHE: '0' });
+      expect(exchanges).toBe(3);
+
+      expect(readdirSync(join(home, '.agledger', 'oidc-certs'))).toHaveLength(1);
+      expect((await runAsync(['login', '--api-url', url, '--api-key', 'agl_agt_x', '--profile', 'p', '--json'], { HOME: home })).exitCode).toBe(0);
+      expect((await runAsync(['logout', '--profile', 'p', '--json'], { HOME: home })).exitCode).toBe(0);
+      expect(existsSync(join(home, '.agledger', 'oidc-certs'))).toBe(false);
+    } finally {
+      server.close();
+      rmSync(home, { recursive: true, force: true });
     }
   });
 });
