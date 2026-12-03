@@ -1,5 +1,6 @@
 import { FieldParseError } from './util/field-parser.js';
 import type { DelegationToken, OidcCertCredential } from './oidc.js';
+import { sealsDelegation } from './util/delegated-routes.js';
 
 export interface ApiResponse {
   status: number;
@@ -182,7 +183,7 @@ export class ApiClient {
     if (isPost) {
       headers['Idempotency-Key'] = options?.idempotencyKey ?? crypto.randomUUID();
     }
-    const delegation = isPost ? this.onBehalfOf : null;
+    const delegation = sealsDelegation(method, path) ? this.onBehalfOf : null;
     if (delegation) headers['AGLedger-On-Behalf-Of'] = await delegation.get();
 
     const credential = this.credential;

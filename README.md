@@ -326,7 +326,7 @@ What the CLI does with it:
 
 ### Working on behalf of someone
 
-When the work is done for a person or another party rather than for the agent itself, give the CLI the RFC 8693 delegation token your IdP's token exchange issued (it must carry an `act` claim naming the agent). The CLI sends it as `AGLedger-On-Behalf-Of` on every POST, beside its own credential, and the Server seals the delegation into the signed chain entry: `bound` when the CLI authenticates through an OIDC cert whose subject is the token's `act`, `unbound` on an API key.
+When the work is done for a person or another party rather than for the agent itself, give the CLI the RFC 8693 delegation token your IdP's token exchange issued (it must carry an `act` claim naming the agent). The CLI sends it as `AGLedger-On-Behalf-Of`, beside its own credential, on each write the Server seals a delegation on (record create, bulk create and PATCH, transition, cancel, revision, accept, reject, decline, performer response, references, completions, verdict, the dispute writes, compliance records, AI impact assessments and A2A), and the Server seals the delegation into the signed chain entry: `bound` when the CLI authenticates through an OIDC cert whose subject is the token's `act`, `unbound` on an API key.
 
 | Variable | What it holds |
 |---|---|

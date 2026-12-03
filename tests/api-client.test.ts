@@ -194,6 +194,34 @@ describe('AGLedger-On-Behalf-Of delegation token', () => {
     expect(headerOf(mockFetch.mock.calls[1])).toBeUndefined();
   });
 
+  it('is sent only on the writes the Server seals a delegation on; another write would be refused with 400', async () => {
+    const mockFetch = stubMany();
+    const token = tokenFor('alice', Math.floor(Date.now() / 1000) + 3600);
+    const client = new ApiClient('https://api.test', 'key', '1.0.0', undefined, new DelegationToken(commandPrinting(token)));
+    const sealed: Array<[string, string]> = [
+      ['PATCH', '/v1/records/rec-1'],
+      ['POST', '/v1/records/bulk'],
+      ['POST', '/v1/records/rec-1/decline'],
+      ['POST', '/v1/records/rec-1/performer-response'],
+      ['POST', '/v1/records/rec-1/references'],
+      ['POST', '/v1/records/rec-1/dispute/evidence'],
+      ['POST', '/v1/disputes/d-1/resolve'],
+      ['POST', '/a2a'],
+    ];
+    const notSealed: Array<[string, string]> = [
+      ['POST', '/v1/webhooks'],
+      ['POST', '/v1/schemas'],
+      ['POST', '/v1/records/batch'],
+      ['POST', '/v1/records/rec-1/references/extra'],
+      ['PATCH', '/v1/webhooks/w-1'],
+      ['DELETE', '/v1/records/rec-1'],
+    ];
+    for (const [method, path] of [...sealed, ...notSealed]) await client.request(method, path, { body: {} });
+    const sent = mockFetch.mock.calls.map((c) => headerOf(c));
+    expect(sent.slice(0, sealed.length)).toEqual(sealed.map(() => token));
+    expect(sent.slice(sealed.length)).toEqual(notSealed.map(() => undefined));
+  });
+
   it('is reused until shortly before exp, then read from the source again', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'agl-obo-'));
     const path = join(dir, 'token');

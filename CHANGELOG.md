@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 
+- A delegation token (`AGLEDGER_ON_BEHALF_OF_CMD` / `_FILE`) is sent on the writes the Server seals a delegation on, PATCH of a record included, and no longer on other POSTs, which the Server now refuses with 400 when they carry it.
 - OIDC certs are reused across commands. The Server budgets cert exchanges per source address, and every command used to make its own, so a burst of commands from one host met 429. The cert and the private key it binds are now kept in `~/.agledger/oidc-certs/` (directory 0700, files 0600) and reused until half the cert's lifetime has passed; a cached cert the Server refuses with 401 is deleted and exchanged again. `logout` deletes the cache, `login --oidc` always exchanges, and `AGLEDGER_OIDC_CERT_CACHE=0` keeps the old memory-only behaviour.
 - A 429 on the OIDC cert exchange explains that the Server budgets exchanges per source address and how to get past it (the cert cache, an agent API key, or the operator's `RATE_LIMIT_POST_OIDC_CERT` and `RATE_LIMIT_EXEMPT_IPS`).
 - `agledger verify <file>` reads the HTML audit export (`?format=html`): it verifies the JSON export the page embeds. A page with no embedded export, or with more than one, is refused with `INVALID_JSON_INPUT` (exit 2).
