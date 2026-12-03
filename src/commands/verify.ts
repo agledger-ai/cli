@@ -14,6 +14,7 @@ import {
   type RecordAuditExportInput,
 } from '@agledger/verify-core';
 import { BaseCommand, ErrorCode, ExitCode } from '../base.js';
+import { embeddedAuditExportJson, looksLikeHtml } from '../util/html-export.js';
 
 /** A --trust-anchor was given and the run did not anchor to it; the code `agledger-verify` gives. */
 export const EXIT_NOT_ANCHORED = 3;
@@ -98,7 +99,7 @@ export default class Verify extends BaseCommand {
 
   static override args = {
     file: Args.string({
-      description: 'Path to the audit export JSON file (or "-" for stdin).',
+      description: 'Path to the audit export file, JSON or the HTML export (or "-" for stdin).',
     }),
   };
 
@@ -283,7 +284,7 @@ export default class Verify extends BaseCommand {
         ErrorCode.MISSING_INPUT,
         'Missing the audit export to verify.',
         ExitCode.USAGE_ERROR,
-        'Pass the path to an audit-export JSON file, or `-` to read it from stdin, before or after the flags.',
+        'Pass the path to an audit-export JSON or HTML file, or `-` to read it from stdin, before or after the flags.',
       );
     }
     if (args.file !== '-' && !existsSync(args.file)) {
@@ -291,7 +292,7 @@ export default class Verify extends BaseCommand {
         ErrorCode.FILE_READ_ERROR,
         `Cannot read ${args.file}: no such file or directory.`,
         ExitCode.USAGE_ERROR,
-        'Pass the path to an audit-export JSON file, or `-` to read it from stdin. ' +
+        'Pass the path to an audit-export JSON or HTML file, or `-` to read it from stdin. ' +
           'Obtain one with `agledger api GET /v1/records/{id}/audit-export`.',
       );
     }
@@ -311,11 +312,26 @@ export default class Verify extends BaseCommand {
       flags['federation-key-history'] ?? [],
     );
 
-    const exportData = this.readJsonSource(
-      args.file,
-      'audit export',
-      'Pass the path to an audit-export JSON file, or `-` to read it from stdin. ' +
-        'Obtain one with `agledger api GET /v1/records/{id}/audit-export`.',
+    const exportSuggestion =
+      'Pass the path to an audit-export JSON or HTML file, or `-` to read it from stdin. ' +
+      'Obtain one with `agledger api GET /v1/records/{id}/audit-export`.';
+    let exportText = this.readTextSource(args.file, 'audit export', exportSuggestion);
+    if (looksLikeHtml(exportText)) {
+      try {
+        exportText = embeddedAuditExportJson(exportText);
+      } catch (err) {
+        this.failWith(
+          ErrorCode.INVALID_JSON_INPUT,
+          `Cannot read audit export ${args.file === '-' ? 'stdin' : args.file}: ${(err as Error).message}.`,
+          ExitCode.USAGE_ERROR,
+          exportSuggestion,
+        );
+      }
+    }
+    const exportData = this.parseJsonInput(
+      exportText,
+      args.file === '-' ? 'stdin' : `audit export ${args.file}`,
+      exportSuggestion,
     ) as RecordAuditExportInput;
     if (!exportData || typeof exportData !== 'object' || !('entries' in exportData)) {
       this.failWith(

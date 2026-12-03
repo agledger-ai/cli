@@ -588,6 +588,11 @@ export abstract class BaseCommand extends Command {
 
   /** Read and parse a JSON file with structured errors. `-` reads from stdin. */
   protected readJsonSource(path: string, fieldName: string, suggestion?: string): unknown {
+    return this.parseJsonInput(this.readTextSource(path, fieldName, suggestion), path === '-' ? 'stdin' : `${fieldName} ${path}`, suggestion);
+  }
+
+  /** Read a file's text with structured errors. `-` reads from stdin. */
+  protected readTextSource(path: string, fieldName: string, suggestion?: string): string {
     let content: string;
     try {
       if (path === '-') {
@@ -606,7 +611,7 @@ export abstract class BaseCommand extends Command {
       );
       throw new Error('unreachable', { cause: err });
     }
-    return this.parseJsonInput(content, path === '-' ? 'stdin' : `${fieldName} ${path}`, suggestion);
+    return content;
   }
 
   protected failWith(

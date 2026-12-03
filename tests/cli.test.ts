@@ -2128,3 +2128,44 @@ describe('agledger api: text responses', () => {
     });
   });
 });
+
+describe('verify command: the HTML audit export (?format=html)', () => {
+  const CONFORMANCE = resolve(import.meta.dirname, '../testdata/conformance');
+  const HTML = resolve(import.meta.dirname, 'fixtures/html-export');
+  const keys = join(CONFORMANCE, 'export/keys-oob.json');
+
+  it('verifies the page the Server rendered exactly as the JSON it embeds', () => {
+    const html = run(`verify ${join(HTML, 'valid.html')} --keys ${keys} --json`);
+    const json = run(`verify ${join(CONFORMANCE, 'export/valid.json')} --keys ${keys} --json`);
+    expect(html.exitCode).toBe(0);
+    expect(html.stdout).toBe(json.stdout);
+  });
+
+  it('fails a tampered page as it fails the tampered JSON', () => {
+    const result = run(`verify ${join(HTML, 'hash-mismatch.html')} --keys ${keys} --json`);
+    expect(result.exitCode).toBe(1);
+    expect((JSON.parse(result.stdout) as { brokenAt?: { code: string } }).brokenAt?.code).toBe('CHAIN_HASH_MISMATCH');
+  });
+
+  it('refuses an HTML file with no embedded export, or with two', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cli-html-'));
+    try {
+      const none = join(dir, 'none.html');
+      writeFileSync(none, '<!DOCTYPE html><html><body></body></html>');
+      const noneResult = run(`verify ${none} --json`);
+      expect(noneResult.exitCode).toBe(2);
+      expect(parseJson(noneResult).message).toContain('no <script id="agledger-audit-export"> element');
+
+      const page = readFileSync(join(HTML, 'valid.html'), 'utf-8');
+      const element = /<script type="application\/json" id="agledger-audit-export">[^\n]*<\/script>/.exec(page)?.[0] ?? '';
+      expect(element).not.toBe('');
+      const two = join(dir, 'two.html');
+      writeFileSync(two, page.replace(element, element + element));
+      const twoResult = run(`verify ${two} --json`);
+      expect(twoResult.exitCode).toBe(2);
+      expect(parseJson(twoResult).message).toContain('2 <script id="agledger-audit-export"> elements');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

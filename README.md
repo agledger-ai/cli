@@ -145,6 +145,9 @@ agledger api GET /v1/records/<record-id>/audit-export > audit-export.json
 agledger verify audit-export.json --trust-anchor sha256:<digest>
 ```
 
+The HTML export (`?format=html`) verifies the same way: `agledger verify`
+reads the JSON export the page embeds.
+
 The keys an export embeds, and the ones `GET /v1/verification-keys` serves,
 come from the Server, so a key planted on the Server alone
 would verify against them. `--trust-anchor` takes the SPKI digest of a vault
