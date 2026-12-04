@@ -20,7 +20,7 @@ import { writeFileSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSyn
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
-import { evidenceBodiesLine, flagWording, peerMessagesLine } from '../src/commands/verify.js';
+import { evidenceBodiesLine, flagWording, historySealLines, peerMessagesLine } from '../src/commands/verify.js';
 
 const BIN = resolve(import.meta.dirname, '../bin/run.js');
 
@@ -1027,6 +1027,23 @@ describe('verify command', () => {
     expect(evidenceBodiesLine({ present: 3, verified: 1, clientHashed: 1, failed: 1 })).toBe(
       'Evidence: 1/3 inlined evidence bodies hash (RFC 8785, SHA-256) to the hash their entry signs; 1 failed CHAIN_EVIDENCE_BINDING_MISMATCH; 1 on an encrypted-mode completion, whose signed hash covers a cleartext the export does not carry, so not re-bound.',
     );
+  });
+
+  it('the history-seal lines count the sealed entries and name each key no seal covers', () => {
+    expect(historySealLines({ sealed: 0, unsealed: 0, unsealedKeys: [] }, 3, true)).toEqual([]);
+    expect(historySealLines({ sealed: 3, unsealed: 0, unsealedKeys: [] }, 3, true)).toEqual([
+      "Sealed: 3 of 3 entries are signed by an Ed25519, ES256 or ES384 key and sit at or below their chain's tip in the history seal an ML-DSA key signed at that key's retirement.",
+    ]);
+    // On a failed run the count covers only the entries that passed, so it is left out.
+    expect(historySealLines({ sealed: 2, unsealed: 0, unsealedKeys: [] }, 3, false)).toEqual([]);
+    const unsealed = historySealLines({ sealed: 0, unsealed: 3, unsealedKeys: [{ keyId: 'abcd', detail: 'Retire it on the Server and take the export again.' }] }, 3, true);
+    expect(unsealed).toEqual(['Unsealed key abcd: Retire it on the Server and take the export again.']);
+  });
+
+  it('the JSON output carries the history-seal counts', () => {
+    const parsed = JSON.parse(run(`verify ${VECTORS}/valid.json --json`).stdout);
+    expect(parsed.historySeal).toEqual({ sealed: 0, unsealed: 0, unsealedKeys: [] });
+    expect(parsed.optionalChecks.history_seal).toBe('skipped_no_input');
   });
 
   it('the peer-message line tells a key that did not match from a hub given no key', () => {

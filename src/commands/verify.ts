@@ -61,6 +61,7 @@ export function resultWithFlags(result: VerifyExportResult): VerifyExportResult 
     ...result,
     ...(result.brokenAt ? { brokenAt: detail(result.brokenAt) } : {}),
     entries: result.entries.map(detail),
+    historySeal: { ...result.historySeal, unsealedKeys: result.historySeal.unsealedKeys.map(prose) },
     keyTrust: {
       ...trust,
       detail: flagWording(trust.detail),
@@ -530,6 +531,12 @@ export default class Verify extends BaseCommand {
           'the one pinned, and equally for one re-signed wholesale under keys of its own. NOT a trusted verdict. ' +
           "Check that the pin is this Server's vault key.\n",
       );
+    } else if (verdict === 'unanchored' && result.historySeal.unsealedKeys.length > 0) {
+      out.write(
+        '       Nothing failed, but this is NOT a trusted verdict: the --trust-anchor reaches an ML-DSA key, and ' +
+          'entries here are signed by an Ed25519, ES256 or ES384 key that no history seal covers, so they rest on ' +
+          'their classical signatures alone. Each such key is listed below with what seals it.\n',
+      );
     } else if (verdict === 'unanchored') {
       out.write(
         trust.status === 'no_anchored_signature'
@@ -609,14 +616,18 @@ export default class Verify extends BaseCommand {
         `       Unsigned: ${skipped} of ${result.totalEntries} entries carry no signature (written before the install registered its first key), so they are covered by the hash chain only.\n`,
       );
     }
+    for (const line of historySealLines(result.historySeal, result.totalEntries, result.valid)) out.write(`       ${line}\n`);
 
     if (result.valid) {
       // An entry still waiting for its batch head carries no signature yet, so
       // "every signature" would overstate what was checked.
       const every = pending > 0 ? `every Server signature the export carries (${result.verifiedEntries} of ${result.totalEntries} entries)` : 'every Server signature';
+      const { unsealed } = result.historySeal;
       out.write(
         verdict === 'trusted'
           ? `       Hash chain contiguous, ${every} verified under a key linked to your trust anchor.\n`
+          : unsealed > 0
+            ? `       Hash chain contiguous and ${every} verifies under a key linked to your trust anchor, but ${unsealed} of ${result.totalEntries} entries rest on an Ed25519, ES256 or ES384 signature that no history seal vouches for.\n`
           : trust.status === 'no_anchored_signature'
             ? '       Hash chain contiguous, but no Server signature verified under a key your trust anchor reaches.\n'
             : `       Hash chain contiguous and ${every} verifies, against keys nobody pinned.\n`,
@@ -636,6 +647,25 @@ export default class Verify extends BaseCommand {
       out.write(`       ${failures.length} entries failed verification.\n`);
     }
   }
+}
+
+/**
+ * The human lines on the history seal: how many entries an Ed25519, ES256 or
+ * ES384 key signed sit under the seal an ML-DSA key signed at that key's
+ * retirement, and each key no seal covers with what seals it. Empty when no
+ * seal policy applied (no --trust-anchor, or a walk that reaches no ML-DSA key).
+ */
+export function historySealLines(
+  seal: { sealed: number; unsealed: number; unsealedKeys: ReadonlyArray<{ keyId: string; detail: string }> },
+  totalEntries: number,
+  valid: boolean,
+): string[] {
+  const lines: string[] = [];
+  if (valid && seal.sealed > 0) {
+    lines.push(`Sealed: ${seal.sealed} of ${totalEntries} entries are signed by an Ed25519, ES256 or ES384 key and sit at or below their chain's tip in the history seal an ML-DSA key signed at that key's retirement.`);
+  }
+  for (const k of seal.unsealedKeys) lines.push(`Unsealed key ${k.keyId}: ${k.detail}`);
+  return lines;
 }
 
 /**
