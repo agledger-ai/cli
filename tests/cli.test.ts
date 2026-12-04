@@ -152,6 +152,17 @@ describe('command surface', () => {
     }
   });
 
+  it('help-json lists the flags --help lists: login carries --api-url and --api-key, and a retired flag is absent', () => {
+    const login = JSON.parse(run('help-json login --json').stdout);
+    expect(Object.keys(login.flags)).toEqual(expect.arrayContaining(['api-url', 'api-key', 'oidc', 'profile']));
+    const verify = JSON.parse(run('help-json verify --json').stdout);
+    expect(verify.flags['distrusted-keys']).toBeUndefined();
+    expect(verify.flags['require-out-of-band-keys']).toBeUndefined();
+    for (const [name, def] of Object.entries(verify.flags as Record<string, { description?: string }>)) {
+      expect(def.description, `--${name} has a description`).toBeTruthy();
+    }
+  });
+
   it('help-json exits 2 for unknown command', () => {
     const result = run('help-json nonexistent --json');
     expect(result.exitCode).toBe(2);
@@ -2480,6 +2491,16 @@ describe('verify command: a page of a cross-record export on stdin', () => {
           "Use `agledger api GET /v1/records/{id}/audit-export` to obtain one record's export.",
       });
     }
+  });
+
+  it('refuses JSON that is neither an audit export nor a page, naming the file and both forms, exit 2', () => {
+    const file = tmpJson({ a: 1 });
+    const result = run(`verify ${file} --json`);
+    expect(result.exitCode).toBe(2);
+    expect(JSON.parse(result.stderr)).toMatchObject({
+      code: 'INVALID_EXPORT',
+      message: `${file} is not a record's audit export (exportMetadata + entries), nor a page of a walk of GET /v1/audit-vault/export or GET /v1/audit-vault/schema-chain/export.`,
+    });
   });
 
   it('reads a page file as a walk of one page: a row that names no chain is no entry of one, and is listed', () => {

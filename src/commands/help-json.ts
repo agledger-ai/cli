@@ -27,7 +27,9 @@ export default class HelpJson extends BaseCommand {
       ),
       flags: Object.fromEntries(
         Object.entries(allFlags(cmd))
-          .filter(([k]) => !['json', 'api-key', 'api-url'].includes(k))
+          // The flags --help lists: a retired flag kept only to name its
+          // replacement is hidden there and here, and --json is implied.
+          .filter(([k, v]) => !v.hidden && k !== 'json')
           .map(([k, v]) => [
             k,
             {

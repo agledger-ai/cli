@@ -249,3 +249,26 @@ describe('AGLedger-On-Behalf-Of delegation token', () => {
     expect(mockFetch).not.toHaveBeenCalled();
   });
 });
+
+describe('ApiClient response media types', () => {
+  it('hands an NDJSON export page back as the text the Server sent', async () => {
+    const page = '{"kind":"metadata","exportDate":"2026-12-04T09:30:00Z"}\n{"kind":"entry","id":"e1"}\n';
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValueOnce(
+        new Response(page, { status: 200, headers: { 'content-type': 'application/x-ndjson; charset=utf-8' } }),
+      ),
+    );
+    const client = new ApiClient('https://api.test.com', 'key');
+    const res = await client.request('GET', '/v1/audit-vault/export', { query: { format: 'ndjson' } });
+    expect(res.body).toEqual({ _raw: page, _contentType: 'application/x-ndjson; charset=utf-8' });
+  });
+
+  it('parses application/json and the +json suffix as JSON', async () => {
+    const { isJsonMediaType } = await import('../src/api-client.js');
+    expect(isJsonMediaType('application/json; charset=utf-8')).toBe(true);
+    expect(isJsonMediaType('application/problem+json')).toBe(true);
+    expect(isJsonMediaType('application/x-ndjson; charset=utf-8')).toBe(false);
+    expect(isJsonMediaType('text/html')).toBe(false);
+  });
+});

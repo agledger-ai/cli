@@ -245,7 +245,7 @@ export class ApiClient {
       const contentType = res.headers.get('content-type') ?? '';
       let resBody: unknown;
 
-      if (contentType.includes('json')) {
+      if (isJsonMediaType(contentType)) {
         resBody = await res.json();
       } else {
         const text = await res.text();
@@ -257,4 +257,15 @@ export class ApiClient {
       clearTimeout(timeout);
     }
   }
+}
+
+/**
+ * A JSON body is `application/json` or a `+json` suffix (RFC 6839), such as the
+ * Server's `application/problem+json`. A substring test also matched
+ * `application/x-ndjson`, so an NDJSON export page (one JSON document per line)
+ * was parsed as a single document and failed.
+ */
+export function isJsonMediaType(contentType: string): boolean {
+  const media = contentType.split(';')[0].trim().toLowerCase();
+  return media === 'application/json' || media.endsWith('+json');
 }

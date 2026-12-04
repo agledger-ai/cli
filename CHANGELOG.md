@@ -45,6 +45,8 @@ Built for AGLedger Server 4.0.0. Everything still works against a Server 2.0 or 
 
 ### Fixed
 
+- **`agledger api` prints an NDJSON response as the Server sent it.** A `?format=ndjson` audit export or bulk export page (`application/x-ndjson`) was read as one JSON document and failed with `UNKNOWN_ERROR`, exit 1. Only `application/json` and a `+json` type are parsed now; every other response is printed or written with `--output` as sent.
+- `agledger help-json <command>` lists the flags `--help` lists: `login` now carries `--api-url` and `--api-key`, and the retired `verify` flags kept only to name their replacements are gone from it.
 - **`agledger` keeps the exit code it earned when the reader closes a pipe.** A closed stdout could end the run with `0` before its own code was set, and a closed stderr ended it with `1` on an unhandled `EPIPE`; both now end with the run's own code (`3` for a pin not met, `2` for a refusal).
 
 ## [2.2.0] - 2026-11-23

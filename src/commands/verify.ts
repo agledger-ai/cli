@@ -195,7 +195,7 @@ export default class Verify extends BaseCommand {
     [0, 'verified, no failures (read the verdict: trusted with a --trust-anchor, unanchored without one)'],
     [1, 'verification FAILED: the chain or the key statements do not hold up. The only code that is evidence of tampering'],
     [2, "no verdict: a file is missing or unreadable, it is neither a record's audit export nor a page of the bulk or schema-chain export, a flag is wrong, an export walk holds no entries (EMPTY_WALK), or this Node.js is older than 24.6.0 (RUNTIME_BELOW_FLOOR: nothing is checked)"],
-    [EXIT_NOT_ANCHORED, 'NOT ANCHORED: a --trust-anchor was given and did not anchor the run (an export from another Server, or a pin from before the Server moved to ML-DSA), or an export walk holds a chain only in part (each is listed with why)'],
+    [EXIT_NOT_ANCHORED, 'NOT ANCHORED: a --trust-anchor was given and did not anchor the run (an export from another Server, or a pin from before the Server moved to ML-DSA), entries rest on an Ed25519, ES256 or ES384 key no history seal covers, or an export walk holds a chain only in part (each is listed with why)'],
     [EXIT_UNVERIFIABLE, 'COULD NOT VERIFY: the export was read, this host refused to compute some of its signatures under algorithms this verifier supports, and it would be valid if the checks this host refused had verified; nothing was refuted'],
   ] as const;
 
@@ -604,9 +604,9 @@ export default class Verify extends BaseCommand {
     if (!exportData || typeof exportData !== 'object' || !('entries' in exportData)) {
       this.failWith(
         ErrorCode.INVALID_EXPORT,
-        'File is not a valid audit export (expected exportMetadata + entries).',
+        `${file === '-' ? 'stdin' : file} is not a record's audit export (exportMetadata + entries), nor a page of a walk of GET /v1/audit-vault/export or GET /v1/audit-vault/schema-chain/export.`,
         ExitCode.USAGE_ERROR,
-        'Use `agledger api GET /v1/records/{id}/audit-export` to obtain a valid export.',
+        'Use `agledger api GET /v1/records/{id}/audit-export` to obtain a record\'s export, or save each page of a walk to its own file and give the files or their directory.',
       );
     }
 
