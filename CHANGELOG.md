@@ -27,12 +27,17 @@ Built for AGLedger Server 4.0.0. Everything still works against a Server 2.0 or 
 
 ### Changed
 
-- **`agledger verify` refuses a page of `GET /v1/audit-vault/export` or `GET /v1/audit-vault/schema-chain/export` by name.** It exits `2` with an `INVALID_JSON_INPUT` error whose message says which export the page is and what to verify in its place, where it used to say only that the file is not a valid audit export.
+- **A pin held since before the Server moved to ML-DSA reads `NOT ANCHORED`, exit `3`, where it read `FAIL`.** A `--trust-anchor` on an Ed25519, ES256 or ES384 key does not reach the ML-DSA key it handed over to, so that key, what it signed and the retirement it signed for the old key fail from the old pin alone. When everything verifies with the handed-over key pinned as well, the output says so (verify-core's `pinPredatesDetail`), names the key under `Handed to:`, lists the findings as following from the old pin, and exits `3`; `--json` carries `verdict: "unanchored"` and `keyTrust.successorPins`. Anything else wrong beside the old pin still fails, exit `1`. A key note that names a key to pin now adds that the key comes from the export and is confirmed with the operator first.
+- **`agledger verify` refuses a page of `GET /v1/audit-vault/export` or `GET /v1/audit-vault/schema-chain/export` by name.** It exits `2` with an `INVALID_EXPORT` error, the code `agledger_verify` in the MCP server returns, whose message says which export the page is and what to verify in its place, where it used to say only that the file is not a valid audit export. A file that is no audit export at all is `INVALID_EXPORT` too, where it was `INVALID_JSON_INPUT`.
 - The README says which forms `--agent-keys` reads: a JWK, a list of them or a JWK Set, with an entry wrapped as `{"publicKeyJwk":{...}}` read by its key.
 - **A key-history statement that does not verify takes no part.** `--federation-key-history` used to refuse a history holding any statement that does not verify. It now leaves that statement out, with the keys it alone links, and refuses the history only when it admits none of the keys given by `--federation-key` for that hub.
 - The OIDC cert key is now ECDSA P-384 (ES384): the proof of possession and `X-Agent-Signature` are its 96-byte `r||s` signature, and the public key sent at exchange and added to `AGLEDGER_AGENT_KEYS_FILE` is `{"kty":"EC","crv":"P-384","x","y"}`. A Server from 4.0.0 refuses the Ed25519 key earlier releases sent. A cached cert an earlier release wrote with an Ed25519 key is ignored and replaced by a new exchange on next use.
 - The README's Quick Start counts the five sample Types a Server from 4.0.0 seeds in a new org (`work-context-v1` is the fifth).
 - `LICENSE` section 7 names AGLedger as the only trademark of AGLedger LLC.
+
+### Fixed
+
+- **`agledger` keeps the exit code it earned when the reader closes a pipe.** A closed stdout could end the run with `0` before its own code was set, and a closed stderr ended it with `1` on an unhandled `EPIPE`; both now end with the run's own code (`3` for a pin not met, `2` for a refusal).
 
 ## [2.2.0] - 2026-11-23
 

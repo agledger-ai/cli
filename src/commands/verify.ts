@@ -6,6 +6,7 @@ import {
   auditVaultExportKind,
   parseDistrustedKeys,
   parseTrustAnchors,
+  pinPredatesDetail,
   verifyAuditExport,
   normalizeFederationKey,
   type AgentKeyEntry,
@@ -44,6 +45,20 @@ const OPTION_FLAGS: ReadonlyArray<readonly [RegExp, string]> = [
   [/\ballowAfterRetirement\b/g, '--allow-after-retirement'],
   [/\bexpectedEntryCount\b/g, '--expected-entry-count'],
 ];
+
+/**
+ * A note that tells the reader to pin a key names a key the export itself
+ * carries, and an export re-signed under someone else's keys names theirs, so
+ * the report adds that the key is confirmed with the operator first.
+ */
+export function confirmBeforePinning(detail: string): string {
+  return /\bPin sha256:[0-9a-f]{64}\b/.test(detail)
+    ? `${detail} That key is named by the export: confirm it is the Server's pin with its operator before pinning it.`
+    : detail;
+}
+
+/** What the report says beside a finding that follows from a pin older than the move to ML-DSA. */
+const FROM_STALE_PIN = 'follows from the old pin, as above; not evidence of tampering';
 
 /** One prose string from a result, its option names given as this command's flags. */
 export function flagWording(text: string): string {
@@ -342,7 +357,7 @@ export default class Verify extends BaseCommand {
     const otherExport = auditVaultExportKind(exportData);
     if (otherExport !== null) {
       this.failWith(
-        ErrorCode.INVALID_JSON_INPUT,
+        ErrorCode.INVALID_EXPORT,
         NOT_A_RECORD_EXPORT[otherExport],
         ExitCode.USAGE_ERROR,
         'Use `agledger api GET /v1/records/{id}/audit-export` to obtain one record\'s export.',
@@ -350,7 +365,7 @@ export default class Verify extends BaseCommand {
     }
     if (!exportData || typeof exportData !== 'object' || !('entries' in exportData)) {
       this.failWith(
-        ErrorCode.INVALID_JSON_INPUT,
+        ErrorCode.INVALID_EXPORT,
         'File is not a valid audit export (expected exportMetadata + entries).',
         ExitCode.USAGE_ERROR,
         'Use `agledger api GET /v1/records/{id}/audit-export` to obtain a valid export.',
@@ -414,8 +429,9 @@ export default class Verify extends BaseCommand {
 
     // The exit codes of @agledger/verify and the Python agledger-verify: 1
     // only for a failed verdict, and 3 when a pin was given and not met
-    // (nothing fails without it). This command makes no network call, so 3
-    // here never means an auth failure.
+    // (nothing fails without it, or nothing fails with the keys an older
+    // classical pin handed over to pinned beside it). This command makes no
+    // network call, so 3 here never means an auth failure.
     if (result.verdict === 'failed') this.exit(ExitCode.GENERAL_ERROR);
     if (result.verdict === 'unanchored' && trustAnchors.length > 0) this.exit(EXIT_NOT_ANCHORED);
   }
@@ -528,13 +544,19 @@ export default class Verify extends BaseCommand {
     const anchored = trust.status === 'walked';
     // The same headline words as @agledger/verify and the Python agledger-verify.
     const pinNotMet = verdict === 'unanchored' && !result.valid;
+    // The pin is a classical key from before the Server moved to ML-DSA, and
+    // with the key it handed over to pinned as well nothing fails.
+    const stalePin = pinNotMet && trust.successorPins.length > 0;
+    const fromStalePin = stalePin ? ` (${FROM_STALE_PIN})` : '';
     const icon = verdict === 'failed' ? 'FAIL' : verdict === 'trusted' ? 'PASS' : pinNotMet ? 'NOT ANCHORED' : 'VERIFIED, NOT ANCHORED';
     out.write(`${icon}  Record: ${result.recordId}\n`);
     out.write(
       `       Entries: ${result.verifiedEntries}/${result.totalEntries} verified\n`,
     );
 
-    if (pinNotMet) {
+    if (stalePin) {
+      out.write(`       ${pinPredatesDetail(trust.successorPins)} The findings below follow from the old pin alone and are listed as such.\n`);
+    } else if (pinNotMet) {
       out.write(
         '       The --trust-anchor you gave reaches none of the signing keys here, so every signed entry reads as ' +
           'unanchored. Without the pin, nothing fails: this is the result for an export from another Server than ' +
@@ -567,6 +589,9 @@ export default class Verify extends BaseCommand {
           (trust.undecidedKeyIds.length > 0 ? `; undecided on this host: ${trust.undecidedKeyIds.join(', ')}` : '') +
           '.\n',
       );
+      if (trust.successorPins.length > 0) {
+        out.write(`       Handed to: ${trust.successorPins.join(', ')} (ML-DSA, from a pinned key; a classical pin does not reach it).\n`);
+      }
     } else if (trust.status === 'no_anchored_signature') {
       out.write(
         `       Keys: walked from --trust-anchor ${trust.anchors.join(', ')}; no signature verified under an anchored key.\n`,
@@ -578,10 +603,10 @@ export default class Verify extends BaseCommand {
       }
     }
     for (const f of trust.findings) {
-      out.write(`       Key finding: ${f.code}${f.keyId ? ` (${f.keyId})` : ''}: ${f.detail}\n`);
+      out.write(`       Key finding: ${f.code}${f.keyId ? ` (${f.keyId})` : ''}: ${f.detail}${fromStalePin}\n`);
     }
     for (const n of trust.notes) {
-      out.write(`       Key note: ${n.keyId ? `(${n.keyId}) ` : ''}${n.detail}\n`);
+      out.write(`       Key note: ${n.keyId ? `(${n.keyId}) ` : ''}${confirmBeforePinning(n.detail)}\n`);
     }
 
     // Agent signatures are checked only against keys the caller supplies, so
@@ -646,7 +671,7 @@ export default class Verify extends BaseCommand {
     }
 
     if (result.brokenAt) {
-      out.write(`       Broken at position ${result.brokenAt.position}: ${result.brokenAt.code}\n`);
+      out.write(`       Broken at position ${result.brokenAt.position}: ${result.brokenAt.code}${fromStalePin}\n`);
       if (result.brokenAt.detail) {
         out.write(`       Detail: ${result.brokenAt.detail}\n`);
       }
@@ -654,7 +679,7 @@ export default class Verify extends BaseCommand {
 
     const failures = result.entries.filter((e) => !e.valid);
     if (failures.length > 1) {
-      out.write(`       ${failures.length} entries failed verification.\n`);
+      out.write(`       ${failures.length} entries failed verification${stalePin ? `, each of which ${FROM_STALE_PIN}` : ''}.\n`);
     }
   }
 }

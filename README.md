@@ -170,6 +170,16 @@ the signed key statements the export carries from it:
   the one pinned, or one re-signed wholesale under keys of its own; check the
   pin. `verdict` is `unanchored` and `valid` is false. This command makes no
   network call, so here 3 never means an auth failure.
+- `NOT ANCHORED` also exits 3 for a pin held since before the Server moved to
+  ML-DSA: the old Ed25519, ES256 or ES384 key does not reach the ML-DSA key it
+  handed over to, so that key, what it signed and the retirement it signed for
+  the old key fail from the old pin alone, and everything verifies with the
+  handed-over key pinned as well. The output says so, names the key under
+  `Handed to:`, and lists the findings as following from the old pin; `--json`
+  carries `verdict: "unanchored"`, `valid: false` and
+  `keyTrust.successorPins`. Confirm the Server's current pin with its operator
+  before using it, since the key named comes from the export, and run again
+  with it. Anything else wrong beside the old pin is still `FAIL`, exit 1.
 - `FAIL` exits 1. An entry signed by a key the walk does not reach, beside
   entries the pin does anchor, is `CHAIN_SIGNING_KEY_UNANCHORED`; a key statement that does not hold is
   `KEY_STATEMENT_INVALID`, `KEY_CLOSURE_INVALID` or `CHAIN_KEY_WINDOW_DRIFT`.
@@ -216,7 +226,10 @@ the entries sealed before the change verify too. Federation key histories need a
 instant (the Server refuses to start with that pair), and a
 file that does not exist are each a usage error (exit 2), refused before the
 export is read. A `--keys` file whose shape or key window (RFC 3339) is wrong
-is `INVALID_FIELD`, exit 2. The flags,
+is `INVALID_FIELD`, exit 2. A file that is valid JSON but no record's audit
+export, such as a page of `GET /v1/audit-vault/export` or
+`GET /v1/audit-vault/schema-chain/export`, is `INVALID_EXPORT`, exit 2, with a
+message naming the export, as `agledger_verify` in the MCP server returns it. The flags,
 these refusals and their messages, the headline words and the exit codes are
 the same as `@agledger/verify`'s `agledger-verify` and the Python
 `agledger-verify`'s, and `--json` output carries their `verdict` (`trusted`,

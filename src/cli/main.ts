@@ -151,11 +151,16 @@ export async function main(argv: readonly string[]): Promise<void> {
   const quiet = flagArgs.includes('--quiet');
   const first = argv[0];
 
-  // A reader that closed the pipe (`| head -1`) has what it wanted.
-  process.stdout.on('error', (err: NodeJS.ErrnoException) => {
-    if (err.code === 'EPIPE') process.exit(0);
-    throw err;
-  });
+  // A reader that closed the pipe (`| head -1`) has what it wanted. The run
+  // still ends with the code it earned: a command's `exit()` reaches
+  // `finish()` in the same turn, so the exit waits that turn out. A command
+  // still waiting on the network (a --paginate walk) stops there.
+  const closedPipe = (err: NodeJS.ErrnoException): void => {
+    if (err.code !== 'EPIPE') throw err;
+    setImmediate(() => process.exit(Number(process.exitCode ?? 0)));
+  };
+  process.stdout.on('error', closedPipe);
+  process.stderr.on('error', closedPipe);
 
   if (first === '--version') {
     process.stdout.write(`${versionLine(config)}\n`);

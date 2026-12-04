@@ -13,13 +13,13 @@
  */
 
 import { describe, it, expect } from 'vitest';
-import { execFile, execSync } from 'node:child_process';
+import { execFile, execSync, spawn } from 'node:child_process';
 import { createServer, type IncomingMessage, type Server } from 'node:http';
 import { createHash, createPublicKey, generateKeyPairSync, verify as verifySignature } from 'node:crypto';
 import { writeFileSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { NOT_A_RECORD_EXPORT, algorithmByName, runtimeCanCompute } from '@agledger/verify-core';
+import { NOT_A_RECORD_EXPORT, algorithmByName, pinPredatesDetail, runtimeCanCompute } from '@agledger/verify-core';
 import { resolve } from 'node:path';
 import { evidenceBodiesLine, flagWording, historySealLines, peerMessagesLine } from '../src/commands/verify.js';
 
@@ -2453,10 +2453,78 @@ describe('verify command: a page of a cross-record export', () => {
       expect(result.stdout).toBe('');
       expect(JSON.parse(result.stderr)).toEqual({
         error: true,
-        code: 'INVALID_JSON_INPUT',
+        code: 'INVALID_EXPORT',
         message: NOT_A_RECORD_EXPORT[kind],
         suggestion: "Use `agledger api GET /v1/records/{id}/audit-export` to obtain one record's export.",
       });
     }
   });
+});
+
+describe('verify command: a pin held since before the Server moved to ML-DSA', () => {
+  // See fixtures/stale-pin/README.md: entries under an Ed25519 key that handed
+  // over to an ML-DSA key, which retired it with a history seal.
+  const EXPORT = join(import.meta.dirname, 'fixtures', 'stale-pin', 'export.json');
+  const OLD_PIN = 'sha256:394997957ddc73c9033bfce621529ae39497ee1759abc7a9ecf72557d9ed8226';
+  const NEW_PIN = 'sha256:4b108c8c25b73d7dcb0c1ac03210f74c61add45be1398ee6323dec1f5b025727';
+  const human = (args: string): { stdout: string; status: number } => {
+    try {
+      return { stdout: execSync(`script -qec ${JSON.stringify(`node ${BIN} ${args}`)} /dev/null`, { encoding: 'utf-8', env: { ...process.env, HOME: tmpdir(), NO_COLOR: '1' } }), status: 0 };
+    } catch (err) {
+      return { stdout: String((err as { stdout?: string }).stdout), status: (err as { status?: number }).status ?? -1 };
+    }
+  };
+
+  it('reads NOT ANCHORED, exit 3, with the sentence and its findings listed as following from the old pin', () => {
+    const r = human(`verify ${EXPORT} --trust-anchor ${OLD_PIN}`);
+    expect(r.status).toBe(3);
+    expect(r.stdout.startsWith('NOT ANCHORED  Record:')).toBe(true);
+    expect(r.stdout).not.toContain('FAIL');
+    expect(r.stdout).not.toContain('reaches none of the signing keys');
+    expect(r.stdout).toContain(pinPredatesDetail([NEW_PIN]));
+    expect(r.stdout).toContain(`Handed to: ${NEW_PIN}`);
+    expect(r.stdout).toContain('Key finding: KEY_CLOSURE_INVALID (394997957ddc73c9): the closure is signed by a key that is not anchored (follows from the old pin, as above; not evidence of tampering)');
+    expect(r.stdout).toContain('Broken at position 0: KEY_CLOSURE_INVALID (follows from the old pin');
+    expect(r.stdout).toContain('confirm it is the Server\'s pin with its operator before pinning it');
+  });
+
+  it('--json carries verdict unanchored and keyTrust.successorPins, exit 3', () => {
+    const r = run(`verify ${EXPORT} --trust-anchor ${OLD_PIN} --json`);
+    expect(r.exitCode).toBe(3);
+    const json = JSON.parse(r.stdout) as { verdict: string; valid: boolean; keyTrust: { successorPins: string[] } };
+    expect(json).toMatchObject({ verdict: 'unanchored', valid: false, keyTrust: { successorPins: [NEW_PIN] } });
+  });
+
+  it('with the current pin beside it the export is trusted, exit 0', () => {
+    const r = human(`verify ${EXPORT} --trust-anchor ${OLD_PIN} --trust-anchor ${NEW_PIN}`);
+    expect(r.status).toBe(0);
+    expect(r.stdout.startsWith('PASS  Record:')).toBe(true);
+  });
+
+  it('an altered entry under the old pin still fails, exit 1', () => {
+    const exp = JSON.parse(readFileSync(EXPORT, 'utf8')) as { entries: Array<{ integrity: { payloadHash: string } }> };
+    exp.entries[1]!.integrity.payloadHash = 'cc'.repeat(32);
+    const file = tmpJson(exp);
+    const r = human(`verify ${file} --trust-anchor ${OLD_PIN}`);
+    expect(r.status).toBe(1);
+    expect(r.stdout.startsWith('FAIL  Record:')).toBe(true);
+    expect(r.stdout).not.toContain('follows from the old pin');
+    expect(JSON.parse(run(`verify ${file} --trust-anchor ${OLD_PIN} --json`).stdout).verdict).toBe('failed');
+  });
+
+  it('keeps its exit code when the reader has closed stdout or stderr before anything is written', async () => {
+    // The read end closes before the CLI has started, so its first write there meets EPIPE.
+    const closed = async (stream: 'stdout' | 'stderr', args: string[]): Promise<{ status: number | null; other: string }> => {
+      const child = spawn(process.execPath, [BIN, ...args], { env: { ...process.env, HOME: tmpdir() }, stdio: ['ignore', 'pipe', 'pipe'] });
+      child[stream].destroy();
+      let other = '';
+      child[stream === 'stdout' ? 'stderr' : 'stdout'].on('data', (chunk: Buffer) => { other += chunk.toString(); });
+      const status = await new Promise<number | null>((done) => child.on('close', (code) => done(code)));
+      return { status, other };
+    };
+    expect(await closed('stdout', ['verify', EXPORT, '--trust-anchor', OLD_PIN, '--json'])).toEqual({ status: 3, other: '' });
+    // A refusal is written to stderr; with that closed it still exits 2, not 1 on an unhandled EPIPE.
+    expect(await closed('stderr', ['verify', join(tmpdir(), 'no-such-export.json')])).toEqual({ status: 2, other: '' });
+  });
+
 });
