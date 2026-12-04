@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+## [3.0.0] - 2026-12-04
+
+Built for AGLedger Server 4.0.0. Everything still works against a Server 2.0 or later.
+
 ### Added
 
 - `agledger verify` verifies an export from a Server that signs entries in batches: an entry with the batch marker is checked through its inclusion proof and the signed batch head. The text output says how many entries were signed that way, and names any written just before the export that no head covers yet. Those are not counted as verified, and `signatureCoverage` in the JSON output gains `batched` and `pending`.
@@ -14,18 +18,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 - `agledger verify` holds the entries an Ed25519, ES256 or ES384 key signed to the history seal an ML-DSA key signed at that key's retirement, when the `--trust-anchor` reaches an ML-DSA key. The text output counts the sealed entries and names each key no seal covers with what seals it; an export with such a key reads VERIFIED, NOT ANCHORED and exits 3, never PASS. The JSON output carries `historySeal` and `optionalChecks.history_seal`.
 - `agledger verify --agent-keys` takes ML-DSA-87, ML-DSA-65 and P-384 cert keys (`{"kty":"AKP","alg","pub"}` and `{"kty":"EC","crv":"P-384","x","y"}`), the keys a Server from 4.0.0 binds to a cert. Ed25519 cert keys verify as before.
 - The export conformance corpus is regenerated from Server 4.0.0, with its `SPEC.md`, and every vector runs through the built `agledger verify` command by that spec: a vector is skipped only when this host cannot compute an algorithm it names, a pinned vector is given each of its `--trust-anchor` pins, a failing vector's first failure carries its code at its position, and a pass reads the verdict the vector names, or `trusted` when it is pinned.
-
-### Changed
-
-- **A key-history statement that does not verify takes no part.** `--federation-key-history` used to refuse a history holding any statement that does not verify. It now leaves that statement out, with the keys it alone links, and refuses the history only when it admits none of the keys given by `--federation-key` for that hub.
-- The OIDC cert key is now ECDSA P-384 (ES384): the proof of possession and `X-Agent-Signature` are its 96-byte `r||s` signature, and the public key sent at exchange and added to `AGLEDGER_AGENT_KEYS_FILE` is `{"kty":"EC","crv":"P-384","x","y"}`. A Server from 4.0.0 refuses the Ed25519 key earlier releases sent. A cached cert an earlier release wrote with an Ed25519 key is ignored and replaced by a new exchange on next use.
-
-## [2.3.0] - 2026-12-03
-
-Built for AGLedger Server 3.1.0. Everything still works against a Server 2.0 or later.
-
-### Added
-
 - `agledger verify` holds an `/audit-export` to the checkpoint it embeds and verifies the Receipts of a `?receipts=true` export. A cut below the checkpoint fails `CHECKPOINT_ROW_MISSING` whatever the export's stated counts say; a Receipt that does not prove its entry fails `RECEIPT_INVALID`. The report prints a `Checkpoint:` and a `Receipts:` line, and `--json` carries `checkpointEvidence` and `receipts`.
 - `agledger api GET <path> --paginate` waits out a held-back page of the bulk audit export (`heldBack: true`) for its `retryAfterSeconds` and resends the same cursor, instead of reading the empty page that follows as the end of the stream. Past 300 seconds, or 20 waits in a row, it stops with `STREAM_HELD_BACK` (exit 1) and the cursor to resume from.
 - A delegation token (`AGLEDGER_ON_BEHALF_OF_CMD` / `_FILE`) is sent on the writes the Server seals a delegation on, PATCH of a record included, and no longer on other POSTs, which the Server now refuses with 400 when they carry it.
@@ -35,6 +27,8 @@ Built for AGLedger Server 3.1.0. Everything still works against a Server 2.0 or 
 
 ### Changed
 
+- **A key-history statement that does not verify takes no part.** `--federation-key-history` used to refuse a history holding any statement that does not verify. It now leaves that statement out, with the keys it alone links, and refuses the history only when it admits none of the keys given by `--federation-key` for that hub.
+- The OIDC cert key is now ECDSA P-384 (ES384): the proof of possession and `X-Agent-Signature` are its 96-byte `r||s` signature, and the public key sent at exchange and added to `AGLEDGER_AGENT_KEYS_FILE` is `{"kty":"EC","crv":"P-384","x","y"}`. A Server from 4.0.0 refuses the Ed25519 key earlier releases sent. A cached cert an earlier release wrote with an Ed25519 key is ignored and replaced by a new exchange on next use.
 - `LICENSE` section 7 names AGLedger as the only trademark of AGLedger LLC.
 
 ## [2.2.0] - 2026-11-23
