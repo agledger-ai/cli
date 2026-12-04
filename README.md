@@ -199,7 +199,10 @@ in human and `--json` output alike. `--keys <file>` supplies
 keys (a saved `GET /v1/verification-keys` response works as is, and its
 statements are walked too), `--require-supplied-keys` refuses the export's
 embedded keys, `--agent-keys <file>` re-verifies the agent signatures an
-OIDC cert sealed on the chain, and `--federation-key <hubId>=<key>` re-verifies
+OIDC cert sealed on the chain (the file holds a JWK, a list of them or a
+`{"keys":[...]}` JWK Set, and an entry may wrap its key as
+`{"publicKeyJwk":{...}}` beside its `certId`, as `AGLEDGER_AGENT_KEYS_FILE`
+records it), and `--federation-key <hubId>=<key>` re-verifies
 the messages a federated peer signed and this Server sealed on its
 `FEDERATION_*` entries (`payload.wire`), under the peer's federation key as its
 operator gives it; a sealed message that does not hold fails

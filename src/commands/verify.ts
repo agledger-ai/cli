@@ -1,11 +1,14 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { Args, Flags } from '../cli/index.js';
 import {
+  NOT_A_RECORD_EXPORT,
   assertNotPinnedAndDistrusted,
+  auditVaultExportKind,
   parseDistrustedKeys,
   parseTrustAnchors,
   verifyAuditExport,
   normalizeFederationKey,
+  type AgentKeyEntry,
   type AgentPublicKeyJwk,
   type FederationKeyEntry,
   type FederationKeyHistoryDocument,
@@ -334,6 +337,17 @@ export default class Verify extends BaseCommand {
       args.file === '-' ? 'stdin' : `audit export ${args.file}`,
       exportSuggestion,
     ) as RecordAuditExportInput;
+    // A page of the cross-record exports holds part of each chain it touches:
+    // refused by name, with verify-core's sentence, and no verdict.
+    const otherExport = auditVaultExportKind(exportData);
+    if (otherExport !== null) {
+      this.failWith(
+        ErrorCode.INVALID_JSON_INPUT,
+        NOT_A_RECORD_EXPORT[otherExport],
+        ExitCode.USAGE_ERROR,
+        'Use `agledger api GET /v1/records/{id}/audit-export` to obtain one record\'s export.',
+      );
+    }
     if (!exportData || typeof exportData !== 'object' || !('entries' in exportData)) {
       this.failWith(
         ErrorCode.INVALID_JSON_INPUT,
@@ -427,11 +441,6 @@ export default class Verify extends BaseCommand {
   }
 
   /**
-   * A single JWK, a list of JWKs, or a `{keys: [...]}` JWK Set, as a list. An
-   * entry that wraps its key as `{ publicKeyJwk: {...} }` (how an agent records
-   * the key it sent at cert exchange) is unwrapped. verify-core validates each.
-   */
-  /**
    * `--federation-key` values into the `[{ hubId, publicKey }]` list
    * verify-core takes, each checked here so a bad key is a usage error, not a
    * verdict. A hub named twice pins two keys.
@@ -487,17 +496,18 @@ export default class Verify extends BaseCommand {
     return out;
   }
 
-  private unwrapAgentKeys(raw: unknown): AgentPublicKeyJwk[] {
-    const list: unknown[] = Array.isArray(raw)
-      ? raw
-      : raw && typeof raw === 'object' && Array.isArray((raw as { keys?: unknown }).keys)
-        ? (raw as { keys: unknown[] }).keys
-        : [raw];
-    return list.map((entry) =>
-      entry && typeof entry === 'object' && 'publicKeyJwk' in entry
-        ? (entry as { publicKeyJwk: AgentPublicKeyJwk }).publicKeyJwk
-        : (entry as AgentPublicKeyJwk),
-    );
+  /**
+   * A single JWK, a list of JWKs, or a `{keys: [...]}` JWK Set, as a list.
+   * verify-core validates each, and reads an entry that wraps its key as
+   * `{ publicKeyJwk: {...} }` (how an agent records the key it sent at cert
+   * exchange) by that key.
+   */
+  private unwrapAgentKeys(raw: unknown): Array<AgentPublicKeyJwk | AgentKeyEntry> {
+    if (Array.isArray(raw)) return raw as Array<AgentPublicKeyJwk | AgentKeyEntry>;
+    if (raw && typeof raw === 'object' && Array.isArray((raw as { keys?: unknown }).keys)) {
+      return (raw as { keys: Array<AgentPublicKeyJwk | AgentKeyEntry> }).keys;
+    }
+    return [raw as AgentPublicKeyJwk | AgentKeyEntry];
   }
 
   private renderHuman(

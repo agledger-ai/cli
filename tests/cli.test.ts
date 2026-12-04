@@ -19,7 +19,7 @@ import { createHash, createPublicKey, generateKeyPairSync, verify as verifySigna
 import { writeFileSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { algorithmByName, runtimeCanCompute } from '@agledger/verify-core';
+import { NOT_A_RECORD_EXPORT, algorithmByName, runtimeCanCompute } from '@agledger/verify-core';
 import { resolve } from 'node:path';
 import { evidenceBodiesLine, flagWording, historySealLines, peerMessagesLine } from '../src/commands/verify.js';
 
@@ -1135,6 +1135,18 @@ describe('verify command', () => {
     expect(parsed.valid).toBe(true);
     expect(parsed.agentSignatures).toEqual({ present: 6, verified: 6 });
     expect(parsed.optionalChecks.agent_signature).toBe('applied');
+  });
+
+  it('reads entries wrapped as { certId, publicKeyJwk } in a list, a JWK Set and alone', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'agl-agent-keys-'));
+    const jwk = JSON.parse(readFileSync(`${LIVE}/agent-cert-key.json`, 'utf8')).publicKeyJwk;
+    const entry = { certId: 'cert-1', publicKeyJwk: jwk };
+    for (const [name, body] of [['list.json', [entry]], ['set.json', { keys: [entry] }], ['one.json', entry]] as const) {
+      writeFileSync(join(dir, name), JSON.stringify(body));
+      const result = run(`verify ${LIVE}/export-cert-lifecycle.json --agent-keys ${join(dir, name)} --json`);
+      expect(result.exitCode).toBe(0);
+      expect(JSON.parse(result.stdout).agentSignatures).toEqual({ present: 6, verified: 6 });
+    }
   });
 
   it('accepts a bare JWK list and a JWK Set', () => {
@@ -2413,6 +2425,38 @@ describe('agledger api --paginate: a held-back page is waited on, not read as th
       expect(error.suggestion).toContain('-F cursor=c1');
     } finally {
       server.close();
+    }
+  });
+});
+
+describe('verify command: a page of a cross-record export', () => {
+  // The page shapes of GET /v1/audit-vault/export and GET /v1/audit-vault/schema-chain/export.
+  const entry = { position: 1, entryType: 'RECORD_CREATED', payload: {}, payloadHash: 'a'.repeat(64), previousHash: null };
+  const exportMetadata = { orgId: 'org-1', exportedAt: '2026-12-01T00:00:00.000Z', totalEntries: 1, exportFormatVersion: '1.0' };
+  const verificationGuide = { algorithm: 'SHA-256' };
+  const pages = {
+    bulk: { data: [entry], exportMetadata, chainMetadata: { firstPosition: 1, lastPosition: 1, hashChainValid: true }, verificationGuide, hasMore: false },
+    'schema-chain': {
+      data: [entry],
+      exportMetadata,
+      chainMetadata: { chain: 'schema-registry', orgId: 'org-1', checkpointKey: 'schema-registry:org-1', firstPosition: 1, lastPosition: 1, totalEntries: 1 },
+      verificationGuide,
+      hasMore: false,
+    },
+  } as const;
+
+  it.each(['bulk', 'schema-chain'] as const)('refuses a %s page by name with exit 2 and no verdict, with and without --json', (kind) => {
+    const file = tmpJson(pages[kind]);
+    for (const flags of ['', ' --json']) {
+      const result = run(`verify ${file}${flags}`);
+      expect(result.exitCode).toBe(2);
+      expect(result.stdout).toBe('');
+      expect(JSON.parse(result.stderr)).toEqual({
+        error: true,
+        code: 'INVALID_JSON_INPUT',
+        message: NOT_A_RECORD_EXPORT[kind],
+        suggestion: "Use `agledger api GET /v1/records/{id}/audit-export` to obtain one record's export.",
+      });
     }
   });
 });
