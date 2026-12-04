@@ -1119,7 +1119,7 @@ describe('verify command', () => {
 
   it('a key for another cert matches nothing and verifies nothing', () => {
     const dir = mkdtempSync(join(tmpdir(), 'agl-agent-keys-'));
-    const other = generateKeyPairSync('ed25519').publicKey.export({ format: 'jwk' });
+    const other = generateKeyPairSync('ec', { namedCurve: 'secp384r1' }).publicKey.export({ format: 'jwk' });
     writeFileSync(join(dir, 'other.json'), JSON.stringify([other]));
     const result = run(`verify ${LIVE}/export-cert-lifecycle.json --agent-keys ${join(dir, 'other.json')} --json`);
     expect(result.exitCode).toBe(0);
@@ -1141,7 +1141,7 @@ describe('verify command', () => {
     expect(none).not.toContain('every signature verified');
 
     const dir = mkdtempSync(join(tmpdir(), 'agl-agent-keys-'));
-    writeFileSync(join(dir, 'other.json'), JSON.stringify([generateKeyPairSync('ed25519').publicKey.export({ format: 'jwk' })]));
+    writeFileSync(join(dir, 'other.json'), JSON.stringify([generateKeyPairSync('ec', { namedCurve: 'secp384r1' }).publicKey.export({ format: 'jwk' })]));
     const miss = human(`verify ${LIVE}/export-cert-lifecycle.json --agent-keys ${join(dir, 'other.json')}`);
     expect(miss).toContain('0/6 re-verified offline; 6 name a key that is not in --agent-keys and were not checked');
     expect(miss).not.toContain('Pass --agent-keys');
@@ -1319,7 +1319,7 @@ describe('verify command', () => {
     expect(out).toContain('Unsigned: 3 of 3 entries carry no signature');
   });
 
-  it('refuses a file that is not an Ed25519 JWK with a usage error', () => {
+  it('refuses a file that is not an agent cert key JWK with a usage error', () => {
     const dir = mkdtempSync(join(tmpdir(), 'agl-agent-keys-'));
     writeFileSync(join(dir, 'bad.json'), JSON.stringify({ kty: 'OKP', crv: 'Ed25519' }));
     const result = run(`verify ${LIVE}/export-cert-lifecycle.json --agent-keys ${join(dir, 'bad.json')} --json`);
@@ -2249,7 +2249,7 @@ describe('OIDC cert cache across commands', () => {
   });
   it('writes on a cached cert carry a body signature under that cert\'s key, as the Server checks', async () => {
     let exchanges = 0;
-    let boundX = '';
+    let bound = { kty: 'EC', crv: 'P-384', x: '', y: '' };
     const writes: number[] = [];
     const server: Server = createServer((req: IncomingMessage, res) => {
       let raw = '';
@@ -2258,7 +2258,7 @@ describe('OIDC cert cache across commands', () => {
         res.setHeader('content-type', 'application/json');
         if (req.url === '/v1/auth/oidc/cert') {
           exchanges += 1;
-          boundX = (JSON.parse(raw) as { publicKeyJwk: { x: string } }).publicKeyJwk.x;
+          bound = (JSON.parse(raw) as { publicKeyJwk: { kty: 'EC'; crv: 'P-384'; x: string; y: string } }).publicKeyJwk;
           const now = Date.now();
           res.writeHead(201).end(JSON.stringify({ certJws: `cert-${exchanges}`, cert: { id: `c${exchanges}`, issuedAt: new Date(now).toISOString(), expiresAt: new Date(now + 600_000).toISOString() } }));
           return;
@@ -2266,9 +2266,9 @@ describe('OIDC cert cache across commands', () => {
         // The Server's check: the body signature verifies under the key the cert binds.
         const hex = createHash('sha256').update(raw, 'utf8').digest('hex');
         const ok = verifySignature(
-          null,
+          'sha384',
           Buffer.from(`agledger.agent.sig.v1\n${hex}`, 'utf8'),
-          createPublicKey({ key: { kty: 'OKP', crv: 'Ed25519', x: boundX }, format: 'jwk' }),
+          { key: createPublicKey({ key: bound, format: 'jwk' }), dsaEncoding: 'ieee-p1363' },
           Buffer.from(String(req.headers['x-agent-signature'] ?? ''), 'base64'),
         );
         writes.push(ok ? 201 : 401);

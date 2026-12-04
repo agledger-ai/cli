@@ -13,6 +13,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 - ML-DSA and ES384 vault keys verify.
 - `agledger verify --agent-keys` takes ML-DSA-87, ML-DSA-65 and P-384 cert keys (`{"kty":"AKP","alg","pub"}` and `{"kty":"EC","crv":"P-384","x","y"}`), the keys a Server from 4.0.0 binds to a cert. Ed25519 cert keys verify as before.
 
+### Changed
+
+- The OIDC cert key is now ECDSA P-384 (ES384): the proof of possession and `X-Agent-Signature` are its 96-byte `r||s` signature, and the public key sent at exchange and added to `AGLEDGER_AGENT_KEYS_FILE` is `{"kty":"EC","crv":"P-384","x","y"}`. A Server from 4.0.0 refuses the Ed25519 key earlier releases sent. A cached cert an earlier release wrote with an Ed25519 key is ignored and replaced by a new exchange on next use.
+
 ## [2.3.0] - 2026-12-03
 
 Built for AGLedger Server 3.1.0. Everything still works against a Server 2.0 or later.

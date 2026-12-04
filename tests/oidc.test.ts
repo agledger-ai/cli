@@ -2,7 +2,7 @@
  * OIDC cert credential: the token source, the exchange, refresh, the single
  * 401 retry, and agent body signing. Every network call is a stubbed fetch.
  */
-import { createHash, createPublicKey, verify } from 'node:crypto';
+import { createHash, createPublicKey, generateKeyPairSync, verify } from 'node:crypto';
 import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -94,18 +94,19 @@ describe('token source', () => {
     expect(body.oidcToken).toBe(FIXED_JWT);
     expect(body.agentId).toBe('agent-uuid');
 
-    const jwk = body.publicKeyJwk as { kty: string; crv: string; x: string };
-    expect(Object.keys(jwk).sort()).toEqual(['crv', 'kty', 'x']);
-    expect(jwk.kty).toBe('OKP');
-    expect(jwk.crv).toBe('Ed25519');
+    const jwk = body.publicKeyJwk as { kty: string; crv: string; x: string; y: string };
+    expect(Object.keys(jwk).sort()).toEqual(['crv', 'kty', 'x', 'y']);
+    expect(jwk.kty).toBe('EC');
+    expect(jwk.crv).toBe('P-384');
 
-    // STANDARD base64 with mandatory padding: 64 bytes is 88 characters.
+    // ES384 as the 96-byte IEEE P1363 r||s (not DER), STANDARD base64: 128 characters, no padding.
     const pop = body.proofOfPossession as string;
-    expect(pop).toHaveLength(88);
-    expect(pop).toMatch(/^[A-Za-z0-9+/]{86}==$/);
+    expect(pop).toHaveLength(128);
+    expect(pop).toMatch(/^[A-Za-z0-9+/]{128}$/);
+    expect(Buffer.from(pop, 'base64')).toHaveLength(96);
     const publicKey = createPublicKey({ key: jwk, format: 'jwk' });
     expect(
-      verify(null, Buffer.from('agledger.oidc.cert.v1\nagent-1', 'utf8'), publicKey, Buffer.from(pop, 'base64')),
+      verify('sha384', Buffer.from('agledger.oidc.cert.v1\nagent-1', 'utf8'), { key: publicKey, dsaEncoding: 'ieee-p1363' }, Buffer.from(pop, 'base64')),
     ).toBe(true);
 
     // The cert, not the OIDC token, is the bearer.
@@ -133,7 +134,7 @@ describe('token source', () => {
   });
 
   describe('agent keys file shared by concurrent writers', () => {
-    const keyEntry = (i: number) => ({ publicKeyJwk: { kty: 'OKP' as const, crv: 'Ed25519' as const, x: `key-${i}` }, certId: `c-${i}` });
+    const keyEntry = (i: number) => ({ publicKeyJwk: { kty: 'EC' as const, crv: 'P-384' as const, x: `key-${i}`, y: `y-${i}` }, certId: `c-${i}` });
     let dir: string;
     let file: string;
     const saved = { ...KEYS_FILE_LOCK };
@@ -300,8 +301,18 @@ describe('cert lifetime', () => {
     // The retry is the same request: same Idempotency-Key and signed body.
     const [first, second] = h.apiCalls.map((c) => c.init.headers as Record<string, string>);
     expect(second!['Idempotency-Key']).toBe(first!['Idempotency-Key']);
-    expect(second!['X-Agent-Signature']).toBe(first!['X-Agent-Signature']);
     expect(h.apiCalls[1]!.init.body).toBe(h.apiCalls[0]!.init.body);
+    // ECDSA signatures are randomized, so the retry's signature differs in bytes:
+    // it covers the same content hash and verifies under the same key.
+    expect(second!['X-Agent-Signature-Content-Hash']).toBe(first!['X-Agent-Signature-Content-Hash']);
+    const publicKey = createPublicKey({ key: h.exchanges[0]!.publicKeyJwk as never, format: 'jwk' });
+    expect(h.exchanges[1]!.publicKeyJwk).toEqual(h.exchanges[0]!.publicKeyJwk);
+    const hex = first!['X-Agent-Signature-Content-Hash']!.slice('sha256:'.length);
+    for (const headers of [first!, second!]) {
+      expect(
+        verify('sha384', Buffer.from(`agledger.agent.sig.v1\n${hex}`, 'utf8'), { key: publicKey, dsaEncoding: 'ieee-p1363' }, Buffer.from(headers['X-Agent-Signature']!, 'base64')),
+      ).toBe(true);
+    }
   });
 
   it('a second 401 surfaces as the response, with no further exchange', async () => {
@@ -351,14 +362,14 @@ describe('agent body signature', () => {
     const headers = sent.init.headers as Record<string, string>;
     const hex = createHash('sha256').update(Buffer.from(String(sent.init.body), 'utf8')).digest('hex');
     expect(headers['X-Agent-Signature-Content-Hash']).toBe(`sha256:${hex}`);
-    expect(headers['X-Agent-Signature']).toMatch(/^[A-Za-z0-9+/]{86}==$/);
+    expect(headers['X-Agent-Signature']).toMatch(/^[A-Za-z0-9+/]{128}$/);
 
     const publicKey = createPublicKey({ key: h.exchanges[0]!.publicKeyJwk as never, format: 'jwk' });
     expect(
       verify(
-        null,
+        'sha384',
         Buffer.from(`agledger.agent.sig.v1\n${hex}`, 'utf8'),
-        publicKey,
+        { key: publicKey, dsaEncoding: 'ieee-p1363' },
         Buffer.from(headers['X-Agent-Signature']!, 'base64'),
       ),
     ).toBe(true);
@@ -668,13 +679,15 @@ describe('token command bounds', () => {
 describe('cert cache between commands', () => {
   const tempDir = () => mkdtempSync(join(tmpdir(), 'agl-cert-cache-'));
   const cachedFiles = (dir: string) => (existsSync(dir) ? readdirSync(dir).filter((f) => f.endsWith('.json')) : []);
-  const sigVerifies = (jwk: { x: string }, body: string, headers: Record<string, string>) => {
+  const sigVerifies = (jwk: { x: string; y: string }, body: string, headers: Record<string, string>) => {
     const hex = createHash('sha256').update(body, 'utf8').digest('hex');
+    const signature = headers['X-Agent-Signature']!;
+    expect(signature).toMatch(/^[A-Za-z0-9+/]{128}$/);
     return verify(
-      null,
+      'sha384',
       Buffer.from(`agledger.agent.sig.v1\n${hex}`, 'utf8'),
-      createPublicKey({ key: { kty: 'OKP', crv: 'Ed25519', x: jwk.x }, format: 'jwk' }),
-      Buffer.from(headers['X-Agent-Signature']!, 'base64'),
+      { key: createPublicKey({ key: { kty: 'EC', crv: 'P-384', x: jwk.x, y: jwk.y }, format: 'jwk' }), dsaEncoding: 'ieee-p1363' },
+      Buffer.from(signature, 'base64'),
     );
   };
 
@@ -689,8 +702,8 @@ describe('cert cache between commands', () => {
 
       expect(h.exchanges).toHaveLength(1);
       expect(h.apiCalls.map(authOf)).toEqual(['Bearer cert-1', 'Bearer cert-1']);
-      const bound = h.exchanges[0]!.publicKeyJwk as { x: string };
-      expect(second.publicKeyJwk.x).toBe(bound.x);
+      const bound = h.exchanges[0]!.publicKeyJwk as { x: string; y: string };
+      expect(second.publicKeyJwk).toEqual(bound);
       expect(sigVerifies(bound, '{"a":1}', second.signBody('{"a":1}'))).toBe(true);
       expect(second.cert?.id).toBe('cert-id-1');
 
@@ -713,7 +726,7 @@ describe('cert cache between commands', () => {
       expect(h.exchanges).toHaveLength(1);
       const post = h.apiCalls.at(-1)!;
       expect(authOf(post)).toBe('Bearer cert-1');
-      expect(sigVerifies(h.exchanges[0]!.publicKeyJwk as { x: string }, String(post.init.body), post.init.headers as Record<string, string>)).toBe(true);
+      expect(sigVerifies(h.exchanges[0]!.publicKeyJwk as { x: string; y: string }, String(post.init.body), post.init.headers as Record<string, string>)).toBe(true);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -793,6 +806,41 @@ describe('cert cache between commands', () => {
       await new ApiClient('https://api.test', new OidcCertCredential({ source: commandSource() })).request('GET', '/v1/auth/me');
       expect(readdirSync(memoryOnly)).toEqual([]);
       rmSync(memoryOnly, { recursive: true, force: true });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('a cache file an earlier release wrote with an Ed25519 key is ignored, never used, and replaced by a P-384 exchange', async () => {
+    const h = harness();
+    const dir = tempDir();
+    try {
+      await new ApiClient('https://api.test', new OidcCertCredential({ source: commandSource(), certCacheDir: dir })).request('GET', '/v1/auth/me');
+      const [file] = cachedFiles(dir);
+      const path = join(dir, file!);
+      // The shape an earlier release wrote: a valid, unexpired cert beside an Ed25519 key.
+      const entry = JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>;
+      const legacy = generateKeyPairSync('ed25519').privateKey.export({ format: 'der', type: 'pkcs8' }).toString('base64');
+      writeFileSync(path, JSON.stringify({ ...entry, certJws: 'legacy-cert', privateKeyPkcs8: legacy }), { mode: 0o600 });
+
+      const events: Array<Record<string, unknown>> = [];
+      const next = new OidcCertCredential({ source: commandSource(), certCacheDir: dir, log: (e) => events.push(e) });
+      const res = await new ApiClient('https://api.test', next).request('POST', '/v1/records', { body: { type: 't', criteria: {} } });
+      expect(res.ok).toBe(true);
+      expect(events).toContainEqual(expect.objectContaining({ event: 'oidc-cert-cache-ignored', reason: 'the cached key is not P-384' }));
+      expect(h.exchanges).toHaveLength(2);
+      expect(h.apiCalls.map(authOf)).not.toContain('Bearer legacy-cert');
+      expect(next.publicKeyJwk.kty).toBe('EC');
+      const post = h.apiCalls.at(-1)!;
+      expect(sigVerifies(h.exchanges[1]!.publicKeyJwk as { x: string; y: string }, String(post.init.body), post.init.headers as Record<string, string>)).toBe(true);
+
+      // The file now holds the P-384 key, and the next command reuses it.
+      const replaced = JSON.parse(readFileSync(path, 'utf8')) as { certJws: string };
+      expect(replaced.certJws).toBe('cert-2');
+      const after = new OidcCertCredential({ source: commandSource(), certCacheDir: dir });
+      expect(await after.getToken('https://api.test')).toBe('cert-2');
+      expect(after.publicKeyJwk).toEqual(next.publicKeyJwk);
+      expect(h.exchanges).toHaveLength(2);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

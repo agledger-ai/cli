@@ -5,7 +5,7 @@
  *
  * The Server budgets exchanges per source address, so the cert is reused
  * across invocations: with a `certCacheDir`, each exchanged cert is written
- * there with the Ed25519 private key it binds (mode 0600, in a 0700 directory)
+ * there with the P-384 private key it binds (mode 0600, in a 0700 directory)
  * and read back by the next command until its refresh point, as the AWS CLI,
  * gcloud and kubectl cache short-lived credentials. Without one, the key pair
  * and the cert live in memory for one invocation. The token source is called
@@ -79,11 +79,12 @@ export class AgentKeysFileError extends Error {
   }
 }
 
-/** An Ed25519 public key as the cert exchange sends it. */
+/** An ECDSA P-384 public key as the cert exchange sends it. */
 export interface AgentPublicKeyJwk {
-  kty: 'OKP';
-  crv: 'Ed25519';
+  kty: 'EC';
+  crv: 'P-384';
   x: string;
+  y: string;
 }
 
 /**
@@ -192,10 +193,12 @@ async function appendAgentKey(path: string, entry: { publicKeyJwk: AgentPublicKe
     }
     doc = parsed as { keys: unknown[] };
   }
-  const x = entry.publicKeyJwk.x;
+  const { x, y } = entry.publicKeyJwk;
   const listed = doc.keys.some((k) => {
     const jwk = k !== null && typeof k === 'object' && 'publicKeyJwk' in k ? k.publicKeyJwk : k;
-    return jwk !== null && typeof jwk === 'object' && (jwk as { x?: unknown }).x === x;
+    if (jwk === null || typeof jwk !== 'object') return false;
+    const listedKey = jwk as { x?: unknown; y?: unknown };
+    return listedKey.x === x && listedKey.y === y;
   });
   if (listed) return;
   doc.keys.push(entry);
@@ -409,7 +412,7 @@ export class OidcCertCredential {
   private readonly certCacheDir: string | undefined;
   private readonly reuseCachedCert: boolean;
   private privateKey: KeyObject;
-  private publicKeyX: string;
+  private publicJwk: AgentPublicKeyJwk;
   private cacheRead = false;
 
   private certJws: string | null = null;
@@ -432,10 +435,9 @@ export class OidcCertCredential {
     this.timeoutMs = options.timeoutMs ?? 30_000;
     this.certCacheDir = options.certCacheDir || undefined;
     this.reuseCachedCert = options.reuseCachedCert ?? true;
-    const { publicKey, privateKey } = generateKeyPairSync('ed25519');
+    const { publicKey, privateKey } = generateKeyPairSync('ec', { namedCurve: 'secp384r1' });
     this.privateKey = privateKey;
-    const jwk = publicKey.export({ format: 'jwk' });
-    this.publicKeyX = jwk.x as string;
+    this.publicJwk = p384PublicJwk(publicKey);
   }
 
   /** The cert from the most recent exchange, as the Server returned it. */
@@ -449,7 +451,7 @@ export class OidcCertCredential {
    * `agledger verify --agent-keys` needs to re-verify what the agent signed.
    */
   get publicKeyJwk(): AgentPublicKeyJwk {
-    return { kty: 'OKP', crv: 'Ed25519', x: this.publicKeyX };
+    return { ...this.publicJwk };
   }
 
   /** How many exchanges this credential has performed. */
@@ -506,20 +508,20 @@ export class OidcCertCredential {
   /** The agent signature headers for a request body, over the exact bytes sent. */
   signBody(body: string): Record<string, string> {
     const hex = createHash('sha256').update(body, 'utf8').digest('hex');
-    const signature = sign(null, Buffer.from(`agledger.agent.sig.v1\n${hex}`, 'utf8'), this.privateKey);
     return {
       'X-Agent-Signature-Content-Hash': `sha256:${hex}`,
-      'X-Agent-Signature': signature.toString('base64'),
+      'X-Agent-Signature': this.signAgent(`agledger.agent.sig.v1\n${hex}`),
     };
+  }
+
+  /** ES384 over `input`: the 96-byte IEEE P1363 r||s (not DER), standard base64. */
+  private signAgent(input: string): string {
+    return sign('sha384', Buffer.from(input, 'utf8'), { key: this.privateKey, dsaEncoding: 'ieee-p1363' }).toString('base64');
   }
 
   private async exchange(baseUrl: string, reason: string): Promise<string> {
     const { token, sub } = await fetchOidcToken(this.source);
-    const proofOfPossession = sign(
-      null,
-      Buffer.from(`agledger.oidc.cert.v1\n${sub}`, 'utf8'),
-      this.privateKey,
-    ).toString('base64');
+    const proofOfPossession = this.signAgent(`agledger.oidc.cert.v1\n${sub}`);
     const body = {
       oidcToken: token,
       publicKeyJwk: this.publicKeyJwk,
@@ -641,7 +643,9 @@ export class OidcCertCredential {
    * Take the cached cert and its key when one is there and still before its
    * refresh point. A file anyone else can read or write, or one this user
    * does not own, is ignored, as ssh ignores such a key; so is anything that
-   * does not parse or whose key does not match.
+   * does not parse, and a key that is not P-384 (an earlier release cached an
+   * Ed25519 key, which a Server from 4.0.0 no longer binds: the next exchange
+   * replaces that file).
    */
   private async adoptCachedCert(baseUrl: string): Promise<void> {
     const path = this.cachePath(baseUrl);
@@ -667,10 +671,12 @@ export class OidcCertCredential {
       }
       if (this.now() >= entry.refreshAt || this.now() >= entry.expiresAt) return;
       const privateKey = createPrivateKey({ key: Buffer.from(entry.privateKeyPkcs8, 'base64'), format: 'der', type: 'pkcs8' });
-      const jwk = createPublicKey(privateKey).export({ format: 'jwk' });
-      if (privateKey.asymmetricKeyType !== 'ed25519' || typeof jwk.x !== 'string') return;
+      if (privateKey.asymmetricKeyType !== 'ec' || privateKey.asymmetricKeyDetails?.namedCurve !== 'secp384r1') {
+        this.log({ event: 'oidc-cert-cache-ignored', reason: 'the cached key is not P-384', path });
+        return;
+      }
       this.privateKey = privateKey;
-      this.publicKeyX = jwk.x;
+      this.publicJwk = p384PublicJwk(createPublicKey(privateKey));
       this.certJws = entry.certJws;
       this.certInfo = entry.cert as CertInfo;
       this.refreshAt = entry.refreshAt;
@@ -721,6 +727,13 @@ export class OidcCertCredential {
     const path = this.cachePath(baseUrl);
     if (path !== undefined) await rm(path, { force: true }).catch(() => {});
   }
+}
+
+/** The public key as exactly the members the Server binds. */
+function p384PublicJwk(publicKey: KeyObject): AgentPublicKeyJwk {
+  const jwk = publicKey.export({ format: 'jwk' });
+  if (typeof jwk.x !== 'string' || typeof jwk.y !== 'string') throw new Error('A P-384 public key exported without x and y.');
+  return { kty: 'EC', crv: 'P-384', x: jwk.x, y: jwk.y };
 }
 
 /** Delete every cached cert under `dir`. `logout` calls it; nothing else needs to. */
