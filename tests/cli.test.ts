@@ -16,8 +16,8 @@ import { describe, it, expect } from 'vitest';
 import { execFile, execSync, spawn } from 'node:child_process';
 import { createServer, type IncomingMessage, type Server } from 'node:http';
 import { createHash, createPublicKey, generateKeyPairSync, verify as verifySignature } from 'node:crypto';
-import { writeFileSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, existsSync } from 'node:fs';
-import { join } from 'node:path';
+import { cpSync, writeFileSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, existsSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { NOT_A_RECORD_EXPORT, algorithmByName, pinPredatesDetail, runtimeCanCompute } from '@agledger/verify-core';
 import { resolve } from 'node:path';
@@ -113,6 +113,11 @@ describe('command surface', () => {
     expect(help).toMatch(/\n {2}4 +COULD NOT VERIFY/);
     const schema = JSON.parse(run('help-json verify').stdout);
     expect(Object.keys(schema.exitCodes)).toEqual(['0', '1', '2', '3', '4']);
+    // The target is one export, or the pages of a walk.
+    expect(schema.args.file.multiple).toBe(true);
+    expect(help).toContain('verify FILE...');
+    for (const flag of ['--anchor-doc', '--compliance-record', '--as-of']) expect(help).toContain(flag);
+    expect(Object.keys(schema.flags)).toEqual(expect.arrayContaining(['anchor-doc', 'compliance-record', 'as-of']));
     expect(schema.exitCodes['1']).toContain('evidence of tampering');
     // A command with no codes of its own carries no section.
     expect(run('discover --help').stdout).not.toContain('EXIT CODES');
@@ -950,6 +955,8 @@ describe('verify command', () => {
     exp.entries = exp.entries.slice(0, -1);
     delete exp.exportMetadata.expectedEntries;
     delete exp.exportMetadata.totalEntries;
+    // The checkpoint evidence states the last position too.
+    delete exp.exportMetadata.checkpointEvidence;
     const dir = mkdtempSync(join(tmpdir(), 'count-'));
     const file = join(dir, 'cut.json');
     writeFileSync(file, JSON.stringify(exp));
@@ -2442,7 +2449,7 @@ describe('agledger api --paginate: a held-back page is waited on, not read as th
   });
 });
 
-describe('verify command: a page of a cross-record export', () => {
+describe('verify command: a page of a cross-record export on stdin', () => {
   // The page shapes of GET /v1/audit-vault/export and GET /v1/audit-vault/schema-chain/export.
   const entry = { position: 1, entryType: 'RECORD_CREATED', payload: {}, payloadHash: 'a'.repeat(64), previousHash: null };
   const exportMetadata = { orgId: 'org-1', exportedAt: '2026-12-01T00:00:00.000Z', totalEntries: 1, exportFormatVersion: '1.0' };
@@ -2458,18 +2465,342 @@ describe('verify command: a page of a cross-record export', () => {
     },
   } as const;
 
-  it.each(['bulk', 'schema-chain'] as const)('refuses a %s page by name with exit 2 and no verdict, with and without --json', (kind) => {
+  it.each(['bulk', 'schema-chain'] as const)('refuses a %s page given as - by name, exit 2 and no verdict: a walk is read from files', (kind) => {
     const file = tmpJson(pages[kind]);
     for (const flags of ['', ' --json']) {
-      const result = run(`verify ${file}${flags}`);
+      const result = run(`verify -${flags} < ${file}`);
       expect(result.exitCode).toBe(2);
       expect(result.stdout).toBe('');
       expect(JSON.parse(result.stderr)).toEqual({
         error: true,
         code: 'INVALID_EXPORT',
         message: NOT_A_RECORD_EXPORT[kind],
-        suggestion: "Use `agledger api GET /v1/records/{id}/audit-export` to obtain one record's export.",
+        suggestion:
+          'Save each page of the walk to its own file and give the files, or the directory that holds them, as the targets. ' +
+          "Use `agledger api GET /v1/records/{id}/audit-export` to obtain one record's export.",
       });
+    }
+  });
+
+  it('reads a page file as a walk of one page: a row that names no chain is no entry of one, and is listed', () => {
+    const result = run(`verify ${tmpJson(pages.bulk)} --json`);
+    expect(result.exitCode).toBe(2);
+    expect(JSON.parse(result.stderr)).toMatchObject({ code: 'EMPTY_WALK', findings: [{ code: 'CHAIN_MALFORMED_ENTRY', page: 1 }] });
+  });
+});
+
+/**
+ * Walks of the bulk and schema-chain exports, as `agledger-verify` reads them:
+ * the same inputs, refusals, headline words, sections and exit codes.
+ * `fixtures/live-4.0.0/` holds unmodified pages a Server 4.0.0 served; tests
+ * edit copies in a temporary directory, never the files.
+ */
+describe('verify command: a walk of the bulk or schema-chain export', () => {
+  const LIVE = join(import.meta.dirname, 'fixtures', 'live-4.0.0');
+  const PIN = (() => {
+    const key = (JSON.parse(readFileSync(join(LIVE, 'verification-keys.json'), 'utf8')) as { data: Array<{ publicKey: string }> }).data[0]!;
+    return `sha256:${createHash('sha256').update(Buffer.from(key.publicKey, 'base64')).digest('hex')}`;
+  })();
+  const human = (args: string, env: Record<string, string> = {}): { stdout: string; status: number } => {
+    try {
+      return { stdout: execSync(`script -qec ${JSON.stringify(`node ${BIN} ${args}`)} /dev/null`, { encoding: 'utf-8', env: { ...process.env, HOME: isolatedHome(), NO_COLOR: '1', ...env } }), status: 0 };
+    } catch (err) {
+      return { stdout: String((err as { stdout?: string }).stdout), status: (err as { status?: number }).status ?? -1 };
+    }
+  };
+  const copyOf = (walk: string): string => {
+    const to = join(mkdtempSync(join(tmpdir(), 'cli-walk-')), walk);
+    cpSync(join(LIVE, walk), to, { recursive: true });
+    return to;
+  };
+  const filesIn = (d: string): string[] => readdirSync(d).filter((f) => /\.(json|ndjson)$/.test(f)).sort().map((f) => join(d, f));
+  /** Edit each NDJSON line of a page file. */
+  const editLines = (file: string, edit: (line: Record<string, unknown>) => void): void => {
+    const lines = readFileSync(file, 'utf8').split('\n').map((l) => {
+      const v = JSON.parse(l) as Record<string, unknown>;
+      edit(v);
+      return JSON.stringify(v);
+    });
+    writeFileSync(file, lines.join('\n'));
+  };
+  const NEWEST = new Set(['01a24216-dc97-7147-8303-787463806990', '01a24216-dd6d-7b6d-92ab-f8407afe2e86', '01a24216-ddd1-761a-91c4-af9cd2723bde']);
+
+  it('verifies a bulk walk trusted under the pin from its page files in any order, exit 0', () => {
+    const files = filesIn(copyOf('bulk-ndjson')).reverse();
+    const r = human(`verify ${files.join(' ')} --trust-anchor ${PIN}`);
+    expect(r.status).toBe(0);
+    expect(r.stdout.startsWith('PASS  Bulk export walk: 2 pages in 2 files, ordered by their first entry')).toBe(true);
+    expect(r.stdout).toContain('Walk: complete, from its first page to the one whose nextCursor is null.');
+    expect(r.stdout).toContain('Entries: 69/69 verified');
+    expect(r.stdout).toContain('Chains: 26 (26 whole, 0 held in part): 26 trusted');
+    expect(r.stdout).toContain('Server statement: hashChainValid true on all 2 pages (unsigned; read beside the verdict, not as part of it)');
+  });
+
+  it('--json carries verify-core\'s walk result, verdict first, and the files in walk order', () => {
+    const d = copyOf('bulk-ndjson');
+    const r = run(`verify ${d} --trust-anchor ${PIN} --json`);
+    expect(r.exitCode).toBe(0);
+    const json = JSON.parse(r.stdout) as { verdict: string; kind: string; files: string[]; walk: { complete: boolean }; chains: unknown[] };
+    expect(Object.keys(json)[0]).toBe('verdict');
+    expect(json).toMatchObject({ verdict: 'trusted', kind: 'bulk', walk: { complete: true } });
+    expect(json.files).toEqual(filesIn(d));
+    expect(json.chains).toHaveLength(26);
+  });
+
+  it('reads VERIFIED, NOT ANCHORED with no pin, exit 0, and lists no chain', () => {
+    const r = human(`verify ${copyOf('bulk-ndjson')}`);
+    expect(r.status).toBe(0);
+    expect(r.stdout.startsWith('VERIFIED, NOT ANCHORED  Bulk export walk')).toBe(true);
+    expect(r.stdout).not.toContain('Chains listed');
+  });
+
+  it('exits 3 on a walk that stops early under the pin, naming why and each chain held in part', () => {
+    const [first] = filesIn(copyOf('bulk-ndjson'));
+    const r = human(`verify ${first} --trust-anchor ${PIN}`);
+    expect(r.status).toBe(3);
+    expect(r.stdout.startsWith('VERIFIED, NOT ANCHORED  Bulk export walk')).toBe(true);
+    expect(r.stdout).toContain('Walk: NOT established as complete:');
+    expect(r.stdout).toContain('The last page has a nextCursor: more entries follow it.');
+    expect(r.stdout).toMatch(/Chains listed: 12 \(failed, could not verify, held in part/);
+    expect(r.stdout).toContain('12 of the walk\'s 12 chains read as not anchored, 12 held only in part. Each is listed below with why.');
+    expect(r.stdout).toMatch(/01a23f96-8044-7374-9ac5-7fa03a4ba4f1 positions 1-7, held in part, NOT ANCHORED: /);
+    const json = JSON.parse(run(`verify ${first} --trust-anchor ${PIN} --json`).stdout) as { verdict: string; valid: boolean; chains: Array<{ extent: string }> };
+    expect(json).toMatchObject({ verdict: 'unanchored', valid: true });
+    expect(json.chains.every((c) => c.extent === 'slice')).toBe(true);
+  });
+
+  it('exits 1 on an edited entry, naming its chain and position', () => {
+    const [first] = filesIn(copyOf('bulk-ndjson'));
+    editLines(first!, (l) => {
+      if (l['recordId'] === '01a23f96-8044-7374-9ac5-7fa03a4ba4f1' && l['chainPosition'] === 3) l['payloadHash'] = '00'.repeat(32);
+    });
+    const r = human(`verify ${dirname(first!)} --trust-anchor ${PIN}`);
+    expect(r.status).toBe(1);
+    expect(r.stdout.startsWith('FAIL  Bulk export walk')).toBe(true);
+    expect(r.stdout).toContain('Broken at: CHAIN_HASH_MISMATCH, 01a23f96-8044-7374-9ac5-7fa03a4ba4f1 position 3');
+  });
+
+  it('exits 1 on a key that differs between pages: EXPORT_PAGE_CONFLICT', () => {
+    const files = filesIn(copyOf('bulk-ndjson'));
+    editLines(files[1]!, (l) => {
+      if (l['kind'] === 'metadata') {
+        const keys = l['signingPublicKeys'] as Record<string, string>;
+        const kid = Object.keys(keys)[0]!;
+        keys[kid] = keys[kid]!.replace(/.{8}$/, 'AAAAAAAA');
+      }
+    });
+    const r = human(`verify ${files.join(' ')} --trust-anchor ${PIN}`);
+    expect(r.status).toBe(1);
+    expect(r.stdout).toContain('Broken at: EXPORT_PAGE_CONFLICT, on the pages');
+  });
+
+  it('dates batched entries that carry no proof with --as-of, and without it fails them naming the flag', () => {
+    const files = filesIn(copyOf('bulk-ndjson'));
+    for (const f of files) editLines(f, (l) => { if (NEWEST.has(l['recordId'] as string)) delete l['batch']; });
+    const undated = human(`verify ${files.join(' ')} --trust-anchor ${PIN}`);
+    expect(undated.status).toBe(1);
+    expect(undated.stdout).toContain('Give the time the last page was read with --as-of: an entry written within 300 seconds');
+    const json = JSON.parse(run(`verify ${files.join(' ')} --trust-anchor ${PIN} --as-of 2026-12-04T17:26:00Z --json`).stdout) as { verdict: string; readTime: { exportDate: string; source: string } };
+    expect(json).toMatchObject({ verdict: 'unanchored', readTime: { exportDate: '2026-12-04T17:26:00Z', source: 'option' } });
+    const dated = human(`verify ${files.join(' ')} --trust-anchor ${PIN} --as-of 2026-12-04T17:26:00Z`);
+    expect(dated.status).toBe(3);
+    expect(dated.stdout).toContain('3 of the walk\'s 26 chains read as not anchored, 3 with no signature of their own verified (each entry waiting for its batch head, or written before the install began signing).');
+    expect(dated.stdout).toContain('Read time: 2026-12-04T17:26:00Z, given with --as-of');
+  });
+
+  it('verifies a schema-chain walk under the pin, with the org its entries sign, and holds it to --expected-entry-count', () => {
+    const d = copyOf('schema-json');
+    const r = human(`verify ${d} --trust-anchor ${PIN}`);
+    expect(r.status).toBe(0);
+    expect(r.stdout.startsWith('PASS  Schema-chain export walk: 3 pages in 3 files')).toBe(true);
+    expect(r.stdout).toContain('Schema chain: org 01a23f95-ffb9-7fd5-99db-01662f3642a7 (the org id the entries sign), checkpoint key aae1d7f9-6a48-87e2-9ef7-2a245584c602');
+    expect(r.stdout).toContain('Server statement: chainIntegrity true, total 8 (unsigned; read beside the verdict, not as part of it)');
+    expect(run(`verify ${d} --trust-anchor ${PIN} --expected-entry-count 8 --json`).exitCode).toBe(0);
+    expect(run(`verify ${d} --trust-anchor ${PIN} --expected-entry-count 9 --json`).exitCode).toBe(1);
+  });
+
+  it('exits 2 EMPTY_WALK on a walk with no entries, saying nothing was verified', () => {
+    const d = copyOf('schema-serverwide');
+    for (const flags of ['', ' --json']) {
+      const r = run(`verify ${d} --trust-anchor ${PIN}${flags}`);
+      expect(r.exitCode).toBe(2);
+      expect(r.stdout).toBe('');
+      expect(JSON.parse(r.stderr)).toMatchObject({
+        code: 'EMPTY_WALK',
+        message: `NO VERDICT: the walk of the schema-chain export (GET /v1/audit-vault/schema-chain/export) in ${join(d, 'page-01.json')} holds no entries, so nothing was verified.`,
+      });
+    }
+  });
+
+  it('refuses, exit 2 before a verdict, the inputs a walk does not read and an --as-of that is no instant', () => {
+    const d = copyOf('bulk-ndjson');
+    const anchor = join(import.meta.dirname, 'fixtures', 'anchors-4.0.0', 'anchors', 'cut.json');
+    for (const [args, message] of [
+      ['--expected-entry-count 69', /^--expected-entry-count holds one chain's length, and a walk of the bulk export holds many/],
+      ['--as-of yesterday', /^--as-of must be an RFC 3339 instant/],
+      [`--anchor-doc ${anchor}`, /^--anchor-doc applies to audit-export files; a walk of the bulk export/],
+      [`--compliance-record ${anchor}`, /^--compliance-record applies to \/audit-export files only/],
+    ] as const) {
+      const r = run(`verify ${d} ${args} --json`);
+      expect(r.exitCode).toBe(2);
+      expect(JSON.parse(r.stderr).message).toMatch(message);
+    }
+  });
+
+  it('refuses what is not one walk: pages of both exports, a target that is no page, a directory among files, other JSON beside pages', () => {
+    const bulk = filesIn(copyOf('bulk-ndjson'));
+    const schema = filesIn(copyOf('schema-json'));
+    const keys = join(LIVE, 'verification-keys.json');
+    const cases: Array<[string, string, RegExp]> = [
+      [`${bulk[0]} ${schema[0]}`, 'INVALID_EXPORT', /^The files hold pages of both/],
+      [`${schema[0]} ${keys}`, 'INVALID_EXPORT', /is not a page of GET \/v1\/audit-vault\/export/],
+      [`${schema[0]} ${dirname(bulk[0]!)}`, 'INVALID_EXPORT', /is a directory\. Give the page files of one walk/],
+      [`${schema[0]} -`, 'INVALID_EXPORT', /^`-` reads one audit export from stdin/],
+    ];
+    for (const [targets, code, message] of cases) {
+      const r = run(`verify ${targets} --json`);
+      expect(r.exitCode).toBe(2);
+      const error = JSON.parse(r.stderr) as { code: string; message: string };
+      expect(error.code).toBe(code);
+      expect(error.message).toMatch(message);
+    }
+    const mixed = copyOf('schema-json');
+    cpSync(keys, join(mixed, 'keys.json'));
+    const r = run(`verify ${mixed} --json`);
+    expect(r.exitCode).toBe(2);
+    expect(JSON.parse(r.stderr).message).toMatch(/holds export page files and 1 \.json or \.ndjson file\(s\) that are not pages/);
+    const empty = mkdtempSync(join(tmpdir(), 'cli-walk-empty-'));
+    expect(JSON.parse(run(`verify ${empty} --json`).stderr)).toMatchObject({ code: 'INVALID_EXPORT', message: `${empty} is a directory that holds no page of GET /v1/audit-vault/export or GET /v1/audit-vault/schema-chain/export.` });
+  });
+
+  it('--quiet writes nothing and keeps the exit code', () => {
+    const [first] = filesIn(copyOf('bulk-ndjson'));
+    const r = run(`verify ${first} --trust-anchor ${PIN} --quiet`);
+    expect(r).toEqual({ stdout: '', stderr: '', exitCode: 3 });
+    expect(run(`verify ${copyOf('schema-serverwide')} --quiet`)).toEqual({ stdout: '', stderr: '', exitCode: 2 });
+  });
+
+  describe('on a host whose runtime cannot compute Ed25519', () => {
+    const PAGE = join(import.meta.dirname, 'fixtures', 'ed25519-bulk', 'page-01.json');
+    const ED_PIN = (JSON.parse(readFileSync(join(import.meta.dirname, 'fixtures', 'ed25519-bulk', 'pin.json'), 'utf8')) as { ed25519: string }).ed25519;
+    const FIPS = { NODE_OPTIONS: `--import ${join(import.meta.dirname, 'fixtures', 'fips-sim.mjs')}` };
+
+    it('reads COULD NOT VERIFY, exit 4, under the pin and with none, and never FAIL', () => {
+      for (const flags of ['', ` --trust-anchor ${ED_PIN}`]) {
+        const r = human(`verify ${PAGE}${flags}`, FIPS);
+        expect(r.status).toBe(4);
+        expect(r.stdout.startsWith('COULD NOT VERIFY  Bulk export walk')).toBe(true);
+        expect(r.stdout).toContain('signature checks under Ed25519 could not be computed on this host.');
+        expect(r.stdout).toContain('Broken at: CHAIN_UNSUPPORTED_ALGORITHM');
+        expect(r.stdout).not.toMatch(/FAIL/);
+        const json = JSON.parse(run(`verify ${PAGE}${flags} --json`, FIPS).stdout) as { verdict: string; uncomputable: { algorithms: unknown[] } };
+        expect(json).toMatchObject({ verdict: 'unverifiable', uncomputable: { algorithms: [{ algorithm: 'Ed25519', cause: 'host' }] } });
+      }
+    });
+
+    it('reads PASS, exit 0, on a host that computes Ed25519, and FAIL, exit 1, on a broken link either way', () => {
+      expect(run(`verify ${PAGE} --trust-anchor ${ED_PIN} --json`).exitCode).toBe(0);
+      const page = JSON.parse(readFileSync(PAGE, 'utf8')) as { data: Array<{ previousHash: string | null }> };
+      page.data[2]!.previousHash = '00'.repeat(32);
+      const broken = tmpJson(page);
+      expect(run(`verify ${broken} --trust-anchor ${ED_PIN} --json`, FIPS).exitCode).toBe(1);
+      expect(run(`verify ${broken} --trust-anchor ${ED_PIN} --json`).exitCode).toBe(1);
+    });
+  });
+
+  it('reaches no verdict on a Node.js older than the floor', () => {
+    const OLDER = { NODE_OPTIONS: `--import=${resolve(import.meta.dirname, 'helpers/node-24-5.mjs')}` };
+    const r = run(`verify ${copyOf('bulk-ndjson')} --trust-anchor ${PIN} --json`, OLDER);
+    expect(r.exitCode).toBe(2);
+    expect(JSON.parse(r.stderr).code).toBe('RUNTIME_BELOW_FLOOR');
+  });
+});
+
+/**
+ * The anchor bucket, acknowledgements of lost history and compliance record
+ * bodies on a record's audit export. `fixtures/anchors-4.0.0/README.md` says
+ * what each file is.
+ */
+describe('verify command: --anchor-doc and --compliance-record on an audit export', () => {
+  const FX = join(import.meta.dirname, 'fixtures', 'anchors-4.0.0');
+  const PIN = (JSON.parse(readFileSync(join(FX, 'pins.json'), 'utf8')) as { mlDsa87: string }).mlDsa87;
+  const EXPORT = join(FX, 'anchors', 'export.json');
+  const ATTESTED = join(FX, 'attestation', 'export.json');
+  const human = (args: string): { stdout: string; status: number } => {
+    try {
+      return { stdout: execSync(`script -qec ${JSON.stringify(`node ${BIN} ${args}`)} /dev/null`, { encoding: 'utf-8', env: { ...process.env, HOME: isolatedHome(), NO_COLOR: '1' } }), status: 0 };
+    } catch (err) {
+      return { stdout: String((err as { stdout?: string }).stdout), status: (err as { status?: number }).status ?? -1 };
+    }
+  };
+
+  it('agrees with the bucket, reading the bucket key from the path, exit 0, and says what it compared', () => {
+    const r = human(`verify ${EXPORT} --trust-anchor ${PIN} --anchor-doc ${join(FX, 'anchors', 'bucket')}`);
+    expect(r.status).toBe(0);
+    expect(r.stdout.startsWith('PASS  Record:')).toBe(true);
+    expect(r.stdout).toContain('Coverage: lastEntryPosition, coveredThroughPosition, coverage, uncoveredFromPosition, uncoveredEntries held to the entries and the checkpoint.');
+    expect(r.stdout).toMatch(/Anchors: 1 document\(s\): agree 1, disagree 0, accounted 0, not comparable 0; judged through iat /);
+    const json = JSON.parse(run(`verify ${EXPORT} --trust-anchor ${PIN} --anchor-doc=${join(FX, 'anchors', 'bucket')} --json`).stdout) as {
+      optionalChecks: { anchors: string };
+      anchors: { verdicts: Array<{ kind: string; objectKey: string }> };
+    };
+    expect(json.optionalChecks.anchors).toBe('applied');
+    expect(json.anchors.verdicts[0]).toMatchObject({ kind: 'agree', objectKey: expect.stringMatching(/^vault-anchors\/default\/[0-9a-f-]+\/2\.json$/) });
+    expect(human(`verify ${EXPORT} --trust-anchor ${PIN}`).stdout).toContain('Anchors: none given (--anchor-doc reads documents from the anchor bucket).');
+  });
+
+  it('fails ANCHOR_CHAIN_CUT, exit 1, on an anchor above the last entry, and lists one signed after the read, exit 0', () => {
+    const cut = human(`verify ${EXPORT} --trust-anchor ${PIN} --anchor-doc ${join(FX, 'anchors', 'cut.json')}`);
+    expect(cut.status).toBe(1);
+    expect(cut.stdout.startsWith('FAIL  Record:')).toBe(true);
+    expect(cut.stdout).toContain('Broken at position 5: ANCHOR_CHAIN_CUT');
+    const late = human(`verify ${EXPORT} --trust-anchor ${PIN} --anchor-doc ${join(FX, 'anchors', 'late.json')}`);
+    expect(late.status).toBe(0);
+    expect(late.stdout).toContain('[not comparable, signed_after_read] position 9');
+  });
+
+  it('accounts for a cut a verified acknowledgement of lost history covers, exit 0', () => {
+    const r = human(`verify ${join(FX, 'anchors', 'export-acknowledged.json')} --trust-anchor ${PIN} --anchor-doc ${join(FX, 'anchors', 'cut.json')}`);
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain('Lost history: 1/1 acknowledgement(s) verified from their own envelopes');
+    expect(r.stdout).toContain('[accounted, ANCHOR_CHAIN_CUT] position 5');
+  });
+
+  it('holds a compliance record\'s body to the contentHash its entry signs', () => {
+    const record = (name: string) => join(FX, 'attestation', name);
+    const matched = human(`verify ${ATTESTED} --trust-anchor ${PIN} --compliance-record ${record('compliance-record.json')}`);
+    expect(matched.status).toBe(0);
+    expect(matched.stdout).toContain('Attestations: 1 content-bound entry, 1 body held to its signed contentHash.');
+    expect(matched.stdout).toContain("The Server's own answer, unsigned and outside this verdict: contentBinding verified.");
+    expect(human(`verify ${ATTESTED} --trust-anchor ${PIN}`).stdout).toContain('0 body held to its signed contentHash (--compliance-record supplies a body)');
+    const edited = run(`verify ${ATTESTED} --trust-anchor ${PIN} --compliance-record ${record('compliance-record-edited.json')} --json`);
+    expect(edited.exitCode).toBe(1);
+    expect(JSON.parse(edited.stdout)).toMatchObject({ verdict: 'failed', brokenAt: { code: 'CONTENT_HASH_MISMATCH', position: 3 } });
+    const unsigned = run(`verify ${ATTESTED} --trust-anchor ${PIN} --compliance-record ${record('compliance-record.json')} --compliance-record ${record('compliance-record-unsigned.json')} --json`);
+    expect(unsigned.exitCode).toBe(1);
+    expect(JSON.parse(unsigned.stdout).brokenAt.code).toBe('CONTENT_ROW_UNSIGNED');
+  });
+
+  it('exits 2 on an anchor path that cannot be read, a file that is not JSON, a compliance record that is not one, and --as-of', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cli-anchor-'));
+    const bad = join(dir, 'bad.json');
+    writeFileSync(bad, '{not json');
+    const notRecord = join(dir, 'not-record.json');
+    writeFileSync(notRecord, JSON.stringify({ id: 'x' }));
+    for (const [args, code, message] of [
+      [`--anchor-doc ${join(dir, 'nope')}`, 'FILE_READ_ERROR', /^Cannot read --anchor-doc /],
+      [`--anchor-doc ${bad}`, 'INVALID_JSON_INPUT', /^Cannot read --anchor-doc /],
+      [`--compliance-record ${bad}`, 'INVALID_JSON_INPUT', /^Cannot read --compliance-record /],
+      [`--compliance-record ${join(dir, 'nope.json')}`, 'FILE_READ_ERROR', /^Cannot read --compliance-record /],
+      [`--compliance-record ${notRecord}`, 'INVALID_FIELD', /^--compliance-record .*is not a compliance record/],
+      ['--as-of 2026-12-04T09:30:00Z', 'INVALID_FIELD', /^--as-of applies to export walks; an audit export carries its own read time/],
+    ] as const) {
+      const r = run(`verify ${EXPORT} ${args} --json`);
+      expect(r.exitCode).toBe(2);
+      expect(r.stdout).toBe('');
+      const error = JSON.parse(r.stderr) as { code: string; message: string };
+      expect(error.code).toBe(code);
+      expect(error.message).toMatch(message);
     }
   });
 });

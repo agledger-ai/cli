@@ -22,7 +22,7 @@ export default class HelpJson extends BaseCommand {
       args: Object.fromEntries(
         Object.entries(cmd.args ?? {}).map(([k, v]) => [
           k,
-          { description: v.description, required: v.required },
+          { description: v.description, required: v.required, ...(v.multiple ? { multiple: true } : {}) },
         ]),
       ),
       flags: Object.fromEntries(

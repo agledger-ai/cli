@@ -1,0 +1,21 @@
+{
+  "id": "7f0c7a0e-8d77-4d0e-9d7a-1f6b2a3c4d5e",
+  "recordId": "611beb82-9c8f-4d75-9288-444f15ff73a3",
+  "orgId": "7d40b11b-93e1-4237-8f86-94e21e8b1b29",
+  "recordType": "risk_assessment",
+  "attestation": {
+    "framework": "EU-AI-Act",
+    "article": "9",
+    "controls": [
+      {
+        "id": "RM-1",
+        "status": "met"
+      }
+    ],
+    "score": 0.9
+  },
+  "attestedBy": "compliance-officer@example.com",
+  "attestedAt": "2026-12-03T08:11:44.300Z",
+  "createdAt": "2026-12-03T08:11:44.300Z",
+  "nextSteps": []
+}

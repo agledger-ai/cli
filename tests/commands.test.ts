@@ -36,6 +36,13 @@ describe('parse', () => {
     expect(() => parse(['x', '--one', 'a', 'b'], args, flags)).toThrow(UsageError);
   });
 
+  it('gives a `multiple` last argument every remaining positional, and an empty list for none', () => {
+    const many = { a: Args.string({ required: true }), rest: Args.string({ multiple: true }) };
+    expect(parse(['x', 'p1', '--on', 'p2', 'p3'], many, flags).args).toEqual({ a: 'x', rest: ['p1', 'p2', 'p3'] });
+    expect(parse(['x'], many, flags).args).toEqual({ a: 'x', rest: [] });
+    expect(() => parse(['x', 'y'], args, flags)).toThrow('Unexpected argument: y');
+  });
+
   it('refuses unknown flags, missing values and arguments', () => {
     expect(() => parse(['x', '--nope'], args, flags)).toThrow('Nonexistent flag: --nope');
     expect(() => parse(['x', '--data'], args, flags)).toThrow('expects a value');

@@ -1,5 +1,5 @@
 import { allFlags, type CliConfig, type CommandClass } from './command.js';
-import type { FlagDef } from './flags.js';
+import type { ArgDef, FlagDef } from './flags.js';
 
 function width(): number {
   const columns = process.stdout.columns || Number(process.env.COLUMNS) || 80;
@@ -47,11 +47,15 @@ function flagUsage(name: string, def: FlagDef): string {
   return `[${short ?? long}${repeat}]`;
 }
 
+/** `FILE`, `[FILE]`, or with `multiple` `FILE...` and `[FILE...]`. */
+function argName(name: string, def: ArgDef): string {
+  const shown = `${name.toUpperCase()}${def.multiple ? '...' : ''}`;
+  return def.required ? shown : `[${shown}]`;
+}
+
 function usageLine(bin: string, id: string, command: CommandClass): string {
   if (command.usage) return wrap(command.usage, width(), '    ', `  $ ${bin} `);
-  const args = Object.entries(command.args ?? {}).map(([name, def]) =>
-    def.required ? name.toUpperCase() : `[${name.toUpperCase()}]`,
-  );
+  const args = Object.entries(command.args ?? {}).map(([name, def]) => argName(name, def));
   const flags = visible(allFlags(command)).map(([name, def]) => flagUsage(name, def));
   return wrap([id, ...args, ...flags].join(' '), width(), '    ', `  $ ${bin} `);
 }
@@ -80,7 +84,7 @@ export function commandHelp(config: CliConfig, id: string, command: CommandClass
   const args = Object.entries(command.args ?? {});
   if (args.length > 0) {
     const rows = args.map(([name, def]): [string, string] => [
-      def.required ? name.toUpperCase() : `[${name.toUpperCase()}]`,
+      argName(name, def),
       [def.options ? `(${def.options.join('|')})` : '', def.description ?? ''].filter(Boolean).join(' '),
     ]);
     sections.push(`ARGUMENTS\n${table(rows, '  ')}`);

@@ -148,6 +148,90 @@ agledger verify audit-export.json --trust-anchor sha256:<digest>
 The HTML export (`?format=html`) verifies the same way: `agledger verify`
 reads the JSON export the page embeds.
 
+An export is held to more when you give it more:
+
+```bash
+# Hold the record's chain to the Server's anchor bucket: a file, or a directory
+# walked for .json files (aws s3 cp --recursive of s3://<bucket>/vault-anchors/ gives one)
+agledger verify audit-export.json --trust-anchor sha256:<digest> --anchor-doc ./vault-anchors
+
+# Hold a compliance record's body to the contentHash its COMPLIANCE_ATTESTATION entry signs
+agledger api GET /v1/records/<record-id>/compliance-records/<compliance-record-id> > compliance-record.json
+agledger verify audit-export.json --trust-anchor sha256:<digest> --compliance-record compliance-record.json
+```
+
+`--anchor-doc` (repeatable) compares the checkpoint each anchor document signs
+with the record's chain, when its signature verifies under the export's keys
+with its signed `iat` inside the key's window. A document above the last entry
+fails `ANCHOR_CHAIN_CUT`, one whose tip is not the entry at its position
+`ANCHOR_CHAIN_REWRITTEN`, and two at one position over different tips
+`ANCHOR_FORK`, unless a verified acknowledgement of lost history the export
+carries covers it (a `RESTORE_EPOCH` entry on the platform-ops chain, signed
+after the anchor; its link in that chain is established only by a dump of the
+chain, with `agledger-verify`). Every other document is listed as not comparable
+with its reason. Only anchors signed at or before the export's
+`anchorsJudgedThroughIat` are judged. The bucket key is read from each path, and
+the document must name it. `--compliance-record` (repeatable; a `GET` response,
+an array of them, or the list response) binds each compliance record by its id
+to the entry that names it: its attestation must hash (SHA-256 over RFC 8785) to
+the signed `contentHash` (`CONTENT_HASH_MISMATCH`) and its fields must be the
+signed ones (`CONTENT_FIELD_DRIFT`); one of this record that no entry names fails
+`CONTENT_ROW_UNSIGNED`. The output's `Coverage:`, `Lost history:`, `Anchors:` and
+`Attestations:` lines say what each showed, and `--json` carries
+`checkpointCoverage`, `acknowledgedRewinds`, `anchors` and `attestations`. An
+acknowledgement that does not verify fails `REWIND_ACKNOWLEDGEMENT_INVALID`, and
+coverage fields that are not the ones the checkpoint and entries give fail
+`CHECKPOINT_COVERAGE_MISMATCH`. The Server's own `integrity.contentBinding` is
+printed beside each attestation as its unsigned answer, outside the verdict.
+
+### Walks of the bulk and schema-chain exports
+
+`agledger verify` also verifies a walk of `GET /v1/audit-vault/export` (the
+bulk export) or `GET /v1/audit-vault/schema-chain/export`: every page from the
+first to the one whose `nextCursor` is null, each saved to its own file, JSON or
+NDJSON (`?format=ndjson`). Give the page files, or the directory that holds
+them and nothing else; the pages are put in walk order by what they hold, not by
+their names.
+
+```bash
+# Save each page of the walk to its own file: the first page, then each next
+# one from the nextCursor of the page before, until a page's nextCursor is null
+mkdir bulk-pages
+agledger api GET /v1/audit-vault/export > bulk-pages/page-01.json
+agledger api GET /v1/audit-vault/export -f cursor=<nextCursor> > bulk-pages/page-02.json
+
+# Verify the directory that holds them
+agledger verify bulk-pages --trust-anchor sha256:<digest>
+```
+
+A held-back page (`heldBack: true`) is part of the walk: save it, wait its
+`retryAfterSeconds`, and request its `nextCursor` again. `agledger api
+--paginate` prints the entries without the pages' key material, so save the
+pages themselves.
+
+Each chain is verified as a record export of its entries would be, with the
+keys every page carries merged; bytes that differ between pages under one id
+fail `EXPORT_PAGE_CONFLICT`. A chain the walk holds from position 1 to the end
+of the walk gets the full verdict. A chain it holds from a later position (a
+`from` filter, or a walk begun past its first page), one in a walk that stops
+before its end (a last page with a `nextCursor`, a held-back page, pages missing
+or from another query), and every chain of a query with a `to` bound is held in
+part: its entries and links are verified and it reads `VERIFIED, NOT ANCHORED`
+at best, exit 3 under a `--trust-anchor`, and the output lists each such chain
+with why. A schema-chain walk is also held to the org id its entries sign and to
+the checkpoint key derived from it. The verdict is the worst chain's, with the
+same headline words and exit codes as an export; a walk that holds no entries
+reaches no verdict (`EMPTY_WALK`, exit 2). `--as-of <RFC 3339>` dates the read of
+the last page, so a batched entry written within 300 seconds before it that no
+batch head covers yet reads as waiting for its head; without it each such entry
+fails `BATCH_UNATTESTED` and the output names the flag. `--expected-entry-count`
+holds a schema-chain walk, and `--keys`, `--require-key-id`,
+`--require-supplied-keys`, `--agent-keys` and `--federation-key` apply as on an
+export. `--json` carries verify-core's walk result (`walk`, `chains`, `findings`,
+`readTime`, `serverStatement`) and `files` in walk order. `--anchor-doc`,
+`--compliance-record` and `--expected-entry-count` on a bulk walk are refused
+(exit 2), as `--as-of` is on an export, which carries its own read time.
+
 The keys an export embeds, and the ones `GET /v1/verification-keys` serves,
 come from the Server, so a key planted on the Server alone
 would verify against them. `--trust-anchor` takes the SPKI digest of a vault
@@ -265,10 +349,10 @@ the entries sealed before the change verify too. Federation key histories need a
 instant (the Server refuses to start with that pair), and a
 file that does not exist are each a usage error (exit 2), refused before the
 export is read. A `--keys` file whose shape or key window (RFC 3339) is wrong
-is `INVALID_FIELD`, exit 2. A file that is valid JSON but no record's audit
-export, such as a page of `GET /v1/audit-vault/export` or
-`GET /v1/audit-vault/schema-chain/export`, is `INVALID_EXPORT`, exit 2, with a
-message naming the export, as `agledger_verify` in the MCP server returns it. The flags,
+is `INVALID_FIELD`, exit 2. A file that is valid JSON but neither a record's
+audit export nor a page of an export walk, pages that are not one walk, and a
+page piped to `-` (a walk is read from files) are `INVALID_EXPORT`, exit 2, with
+a message naming what was given, as `agledger_verify` in the MCP server returns it. The flags,
 these refusals and their messages, the headline words and the exit codes are
 the same as `@agledger/verify`'s `agledger-verify` and the Python
 `agledger-verify`'s, and `--json` output carries their `verdict` (`trusted`,
@@ -305,7 +389,7 @@ agledger api GET /openapi.json          # Full API route catalog
 | `logout` | Remove the active profile, the one named by `--profile`, or all of them with `--all`; exits 2 `MISSING_INPUT` when there is no such profile to remove. Removing the active profile leaves none active (`activeProfile: null` in the output): pick another with `config use` |
 | `auth` | Check current login state and show the identity, including the OIDC cert (exit 0 when nothing is configured) |
 | `config` | `list` / `get` / `use <profile>` / `path` |
-| `verify` | Offline audit export verification (COSE_Sign1, RFC 9052; ML-DSA, ES384, ES256 or Ed25519; no network). `--trust-anchor sha256:<digest>` anchors the keys to one you pinned; see [Verifying an export offline](#verifying-an-export-offline) |
+| `verify` | Offline verification of a record's audit export, or of a walk of the bulk or schema-chain export (COSE_Sign1, RFC 9052; ML-DSA, ES384, ES256 or Ed25519; no network). `--trust-anchor sha256:<digest>` anchors the keys to one you pinned; see [Verifying an export offline](#verifying-an-export-offline) |
 | `docs` | Fetch the API's agent-oriented narrative (`llms.txt` / `--full`) |
 | `list-commands` | Inventory (this list) |
 | `help-json` | Per-command schema |

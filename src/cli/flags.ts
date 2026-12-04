@@ -42,6 +42,8 @@ export interface ArgDef {
   readonly description?: string;
   readonly required?: boolean;
   readonly options?: readonly string[];
+  /** The last positional only: it takes every remaining positional argument, as a list. */
+  readonly multiple?: boolean;
 }
 
 export const Flags = {
@@ -69,5 +71,5 @@ export type FlagValue<F> = F extends { type: 'boolean' } ? boolean : OptionValue
 export type ParsedFlags<D extends Record<string, FlagDef>> = { [K in keyof D]: FlagValue<D[K]> };
 
 export type ParsedArgs<D extends Record<string, ArgDef>> = {
-  [K in keyof D]: D[K] extends { required: true } ? string : string | undefined;
+  [K in keyof D]: D[K] extends { multiple: true } ? string[] : D[K] extends { required: true } ? string : string | undefined;
 };

@@ -14,7 +14,7 @@ export function beforeTerminator(argv: readonly string[]): readonly string[] {
 const FIELD_SHAPE = /^[A-Za-z_][\w.[\]-]*=/;
 
 export interface ParseResult {
-  args: Record<string, string | undefined>;
+  args: Record<string, string | string[] | undefined>;
   flags: Record<string, string | string[] | boolean | undefined>;
 }
 
@@ -124,22 +124,27 @@ export function parse(
   const args: ParseResult['args'] = {};
   const argNames = Object.keys(argDefs);
   const missing: string[] = [];
+  // A `multiple` argument is the last one and takes every positional left.
+  const rest = argDefs[argNames.at(-1) ?? '']?.multiple === true;
   argNames.forEach((name, i) => {
     const def = argDefs[name];
-    const value = positionals[i];
-    if (value === undefined) {
+    const values = rest && i === argNames.length - 1 ? positionals.slice(i) : positionals.slice(i, i + 1);
+    if (values.length === 0) {
       if (def?.required) missing.push(name);
+      if (def?.multiple) args[name] = [];
       return;
     }
-    if (def?.options && !def.options.includes(value)) {
-      throw new UsageError(`Expected ${value} to be one of: ${def.options.join(', ')}`);
+    for (const value of values) {
+      if (def?.options && !def.options.includes(value)) {
+        throw new UsageError(`Expected ${value} to be one of: ${def.options.join(', ')}`);
+      }
     }
-    args[name] = value;
+    args[name] = def?.multiple ? values : values[0];
   });
   if (missing.length > 0) {
     throw new UsageError(`Missing ${missing.length} required arg${missing.length === 1 ? '' : 's'}: ${missing.join(', ')}`);
   }
-  const extra = positionals.slice(argNames.length);
+  const extra = rest ? [] : positionals.slice(argNames.length);
   if (extra.length > 0) {
     throw new UsageError(`Unexpected argument${extra.length === 1 ? '' : 's'}: ${extra.join(', ')}`);
   }

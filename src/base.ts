@@ -57,8 +57,10 @@ export const ErrorCode = {
   COMMAND_NOT_FOUND: 'COMMAND_NOT_FOUND',
   MISSING_INPUT: 'MISSING_INPUT',
   INVALID_JSON_INPUT: 'INVALID_JSON_INPUT',
-  /** Valid JSON that is not the document the command takes: `agledger verify` given a page of a cross-record export, or no audit export at all. */
+  /** Valid JSON that is not the document the command takes: `agledger verify` given a file that is neither a record's audit export nor a page of an export walk, or pages that are not one walk. */
   INVALID_EXPORT: 'INVALID_EXPORT',
+  /** `agledger verify` given a walk of the bulk or schema-chain export that holds no entries: nothing was verified. */
+  EMPTY_WALK: 'EMPTY_WALK',
   /** `agledger verify` on a Node.js older than the floor: nothing was checked. */
   RUNTIME_BELOW_FLOOR: 'RUNTIME_BELOW_FLOOR',
   INVALID_PATH: 'INVALID_PATH',
