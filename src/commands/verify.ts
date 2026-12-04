@@ -7,6 +7,7 @@ import {
   parseDistrustedKeys,
   parseTrustAnchors,
   pinPredatesDetail,
+  unverifiableDetail,
   verifyAuditExport,
   normalizeFederationKey,
   type AgentKeyEntry,
@@ -22,6 +23,13 @@ import { embeddedAuditExportJson, looksLikeHtml } from '../util/html-export.js';
 
 /** A --trust-anchor was given and the run did not anchor to it; the code `agledger-verify` gives. */
 export const EXIT_NOT_ANCHORED = 3;
+
+/**
+ * The export was read, and every failure is a signature this host or this
+ * build could not compute: no entry was refuted and none was verified. The
+ * code `agledger-verify` gives.
+ */
+export const EXIT_UNVERIFIABLE = 4;
 
 /**
  * verify-core words a finding, note or failure for a library caller, so its
@@ -427,12 +435,14 @@ export default class Verify extends BaseCommand {
       this.renderHuman(result, agentKeys !== undefined, federationKeys !== undefined, expectedEntryCount);
     }
 
-    // The exit codes of @agledger/verify and the Python agledger-verify: 1
-    // only for a failed verdict, and 3 when a pin was given and not met
-    // (nothing fails without it, or nothing fails with the keys an older
-    // classical pin handed over to pinned beside it). This command makes no
-    // network call, so 3 here never means an auth failure.
+    // The exit codes of @agledger/verify: 1 only for a failed verdict, 3 when
+    // a pin was given and not met (nothing fails without it, or nothing fails
+    // with the keys an older classical pin handed over to pinned beside it),
+    // and 4 when every failure is a signature this host or build could not
+    // compute. This command makes no network call, so 3 here never means an
+    // auth failure and 4 never means forbidden.
     if (result.verdict === 'failed') this.exit(ExitCode.GENERAL_ERROR);
+    if (result.verdict === 'unverifiable') this.exit(EXIT_UNVERIFIABLE);
     if (result.verdict === 'unanchored' && trustAnchors.length > 0) this.exit(EXIT_NOT_ANCHORED);
   }
 
@@ -548,13 +558,19 @@ export default class Verify extends BaseCommand {
     // with the key it handed over to pinned as well nothing fails.
     const stalePin = pinNotMet && trust.successorPins.length > 0;
     const fromStalePin = stalePin ? ` (${FROM_STALE_PIN})` : '';
-    const icon = verdict === 'failed' ? 'FAIL' : verdict === 'trusted' ? 'PASS' : pinNotMet ? 'NOT ANCHORED' : 'VERIFIED, NOT ANCHORED';
+    const icon = verdict === 'failed'
+      ? 'FAIL'
+      : verdict === 'unverifiable'
+        ? 'COULD NOT VERIFY'
+        : verdict === 'trusted' ? 'PASS' : pinNotMet ? 'NOT ANCHORED' : 'VERIFIED, NOT ANCHORED';
     out.write(`${icon}  Record: ${result.recordId}\n`);
     out.write(
       `       Entries: ${result.verifiedEntries}/${result.totalEntries} verified\n`,
     );
 
-    if (stalePin) {
+    if (verdict === 'unverifiable') {
+      out.write(`       ${unverifiableDetail(result.uncomputable)} The first is shown below; the --json result lists each one as CHAIN_UNSUPPORTED_ALGORITHM.\n`);
+    } else if (stalePin) {
       out.write(`       ${pinPredatesDetail(trust.successorPins)} The findings below follow from the old pin alone and are listed as such.\n`);
     } else if (pinNotMet) {
       out.write(
@@ -594,7 +610,9 @@ export default class Verify extends BaseCommand {
       }
     } else if (trust.status === 'no_anchored_signature') {
       out.write(
-        `       Keys: walked from --trust-anchor ${trust.anchors.join(', ')}; no signature verified under an anchored key.\n`,
+        `       Keys: walked from --trust-anchor ${trust.anchors.join(', ')}; no signature verified under an anchored key` +
+          (trust.undecidedKeyIds.length > 0 ? `; undecided on this host: ${trust.undecidedKeyIds.join(', ')}` : '') +
+          '.\n',
       );
     } else {
       out.write('       Keys: not anchored (no --trust-anchor given), checked against keys nobody pinned.\n');
@@ -679,7 +697,11 @@ export default class Verify extends BaseCommand {
 
     const failures = result.entries.filter((e) => !e.valid);
     if (failures.length > 1) {
-      out.write(`       ${failures.length} entries failed verification${stalePin ? `, each of which ${FROM_STALE_PIN}` : ''}.\n`);
+      out.write(
+        verdict === 'unverifiable'
+          ? `       ${failures.length} entries could not be checked on this host; none was refuted.\n`
+          : `       ${failures.length} entries failed verification${stalePin ? `, each of which ${FROM_STALE_PIN}` : ''}.\n`,
+      );
     }
   }
 }

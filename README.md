@@ -186,6 +186,22 @@ the signed key statements the export carries from it:
   Those are listed under `keyTrust.findings`, and are `brokenAt` at position 0
   only when the chain itself is intact; when the chain also breaks, `brokenAt`
   is the chain failure.
+- `COULD NOT VERIFY` exits 4: the export was read, and every failure is a
+  signature this host or this build could not compute
+  (`CHAIN_UNSUPPORTED_ALGORITHM`), such as an Ed25519 signature on a host
+  whose OpenSSL FIPS provider is active, an ML-DSA one on a Node.js build
+  without ML-DSA, or an algorithm this verifier does not implement. Nothing was
+  found wrong and nothing was verified, so it is neither evidence of tampering
+  nor a pass. The output says how many signature checks could not be computed,
+  under which algorithms, and what to do: verify the same export on a host
+  whose runtime computes the algorithm, or upgrade the verifier or Node.js.
+  `--json` carries `verdict: "unverifiable"`, `valid: false`, every failure in
+  `entries`, and `uncomputable` (the count and the algorithms, each with its
+  cause). Anything else failing beside them is `FAIL`, exit 1. With a
+  `--trust-anchor` on the ES384 key of a Server that moved from Ed25519, the
+  Ed25519 history is undecided on such a host and the run reads `COULD NOT
+  VERIFY` too. This command makes no network call, so here 4 never means
+  forbidden.
 
 `--distrusted-key sha256:<digest>[@<RFC 3339 instant>]` mirrors the operator's
 `VAULT_DISTRUSTED_KEYS` and needs `--trust-anchor`: what such a key signed from
@@ -231,9 +247,8 @@ export, such as a page of `GET /v1/audit-vault/export` or
 `GET /v1/audit-vault/schema-chain/export`, is `INVALID_EXPORT`, exit 2, with a
 message naming the export, as `agledger_verify` in the MCP server returns it. The flags,
 these refusals and their messages, the headline words and the exit codes are
-the same as `@agledger/verify`'s `agledger-verify` and the Python
-`agledger-verify`'s, and `--json` output carries their `verdict` (`trusted`,
-`unanchored` or `failed`).
+the same as `@agledger/verify`'s `agledger-verify`, and `--json` output carries
+its `verdict` (`trusted`, `unanchored`, `unverifiable` or `failed`).
 
 ## Agent-native DX
 
@@ -244,7 +259,7 @@ the same as `@agledger/verify`'s `agledger-verify` and the Python
 - `--paginate` on GET follows cursor pagination and streams NDJSON
 - Every POST carries a generated `Idempotency-Key`, so one invocation is replay-safe on its own. Retrying a call that may already have reached the Server? Pass `--idempotency-key` with the first attempt's key and the Server replays the original result instead of recording the work twice. When a POST times out (exit 10, `TIMEOUT`) or its connection drops after the request went out (exit 9, `NETWORK_ERROR`), the error carries the key it sent as `idempotencyKey` and the suggestion is the rerun: `agledger api POST ... --idempotency-key <key>`. A plain rerun mints a new key and can record the work twice. A GET has no key, and neither does a connection that was refused or never resolved, since nothing was sent
 - Structured errors on stderr: the CLI's own are `{error: true, code, message, suggestion, ...}`; an API error passes through verbatim as the Server's RFC 9457 body, whose human-readable text is `detail`
-- Semantic exit codes: 0 (OK), 1 (general), 2 (usage), 3 (auth), 4 (forbidden), 5 (not found), 6 (conflict), 7 (rate limit), 8 (server), 9 (network), 10 (timeout). **1 is the catch-all**: an API error whose status maps to nothing more specific (a 400, for example) exits 1, as does a chain that fails `agledger verify`. `agledger verify` makes no network call and uses 3 for a `--trust-anchor` that was not met (see above). Read the `code` field on stderr to tell them apart, and treat any non-zero as failure rather than keying on 1 alone.
+- Semantic exit codes: 0 (OK), 1 (general), 2 (usage), 3 (auth), 4 (forbidden), 5 (not found), 6 (conflict), 7 (rate limit), 8 (server), 9 (network), 10 (timeout). **1 is the catch-all**: an API error whose status maps to nothing more specific (a 400, for example) exits 1, as does a chain that fails `agledger verify`. `agledger verify` makes no network call and uses 3 for a `--trust-anchor` that was not met and 4 for an export whose signatures this host could not compute (see above). Read the `code` field on stderr to tell them apart, and treat any non-zero as failure rather than keying on 1 alone.
 - `NO_COLOR` supported per [no-color.org](https://no-color.org)
 
 ## Discovery

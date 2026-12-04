@@ -2528,3 +2528,46 @@ describe('verify command: a pin held since before the Server moved to ML-DSA', (
   });
 
 });
+
+describe('verify command: a host whose runtime cannot compute Ed25519', () => {
+  // The corpus export of an Ed25519 history handed over to ES256 and ML-DSA keys,
+  // run under a preload that refuses Ed25519 as an active FIPS provider does.
+  const EXPORT = join(import.meta.dirname, '..', 'testdata', 'conformance', 'export', 'history-sealed-valid.json');
+  const FIPS = { NODE_OPTIONS: `--import ${join(import.meta.dirname, 'fixtures', 'fips-sim.mjs')}` };
+  const human = (args: string): { stdout: string; status: number } => {
+    try {
+      return { stdout: execSync(`script -qec ${JSON.stringify(`node ${BIN} ${args}`)} /dev/null`, { encoding: 'utf-8', env: { ...process.env, ...FIPS, HOME: tmpdir(), NO_COLOR: '1' } }), status: 0 };
+    } catch (err) {
+      return { stdout: String((err as { stdout?: string }).stdout), status: (err as { status?: number }).status ?? -1 };
+    }
+  };
+
+  it('reads COULD NOT VERIFY, exit 4, saying nothing was found wrong and nothing was verified', () => {
+    const r = human(`verify ${EXPORT}`);
+    expect(r.status).toBe(4);
+    expect(r.stdout.startsWith('COULD NOT VERIFY  Record:')).toBe(true);
+    expect(r.stdout).not.toContain('FAIL');
+    expect(r.stdout).toContain('signature checks under Ed25519 could not be computed on this host.');
+    expect(r.stdout).toContain('Nothing was found wrong and nothing was verified');
+    expect(r.stdout).toContain('Re-run the verification on a host whose runtime computes Ed25519');
+    expect(r.stdout).toContain('Broken at position 1: CHAIN_UNSUPPORTED_ALGORITHM');
+  });
+
+  it('--json carries verdict unverifiable, valid false and uncomputable, exit 4', () => {
+    const r = run(`verify ${EXPORT} --json`, FIPS);
+    expect(r.exitCode).toBe(4);
+    const json = JSON.parse(r.stdout) as { verdict: string; valid: boolean; uncomputable: { count: number; algorithms: unknown[] } };
+    expect(json).toMatchObject({ verdict: 'unverifiable', valid: false, uncomputable: { algorithms: [{ algorithm: 'Ed25519', cause: 'host' }] } });
+    expect(json.uncomputable.count).toBeGreaterThan(0);
+  });
+
+  it('with an entry altered beside them, reads FAIL, exit 1', () => {
+    const exp = JSON.parse(readFileSync(EXPORT, 'utf8')) as { entries: Array<{ integrity: { payloadHash: string } }> };
+    exp.entries[3]!.integrity.payloadHash = 'cc'.repeat(32);
+    const file = tmpJson(exp);
+    const r = human(`verify ${file}`);
+    expect(r.status).toBe(1);
+    expect(r.stdout.startsWith('FAIL  Record:')).toBe(true);
+    expect(JSON.parse(run(`verify ${file} --json`, FIPS).stdout).verdict).toBe('failed');
+  });
+});
