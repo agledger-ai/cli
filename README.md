@@ -215,8 +215,8 @@ fail `EXPORT_PAGE_CONFLICT`. A chain the walk holds from position 1 to the end
 of the walk gets the full verdict. A chain it holds from a later position (a
 `from` filter, or a walk begun past its first page), one in a walk that stops
 before its end (a last page with a `nextCursor`, a held-back page, pages missing
-or from another query), and every chain of a query with a `to` bound is held in
-part: its entries and links are verified and it reads `VERIFIED, NOT ANCHORED`
+or from another query), and every chain of a query with a `to` bound, or whose
+filter the pages do not establish, is held in part: its entries and links are verified and it reads `VERIFIED, NOT ANCHORED`
 at best, exit 3 under a `--trust-anchor`, and the output lists each such chain
 with why. A schema-chain walk is also held to the org id its entries sign and to
 the checkpoint key derived from it. The verdict is the worst chain's, with the
@@ -228,9 +228,37 @@ fails `BATCH_UNATTESTED` and the output names the flag. `--expected-entry-count`
 holds a schema-chain walk, and `--keys`, `--require-key-id`,
 `--require-supplied-keys`, `--agent-keys` and `--federation-key` apply as on an
 export. `--json` carries verify-core's walk result (`walk`, `chains`, `findings`,
-`readTime`, `serverStatement`) and `files` in walk order. `--anchor-doc`,
-`--compliance-record` and `--expected-entry-count` on a bulk walk are refused
-(exit 2), as `--as-of` is on an export, which carries its own read time.
+`readTime`, `anchors`, `query`, `serverStatement`) and `files` in walk order.
+`--compliance-record`, and `--expected-entry-count` on a bulk walk, are refused
+(exit 2), as `--as-of` and `--checkpoints` are on an export.
+
+The `Query:` line says which filter the pages establish (from the walk's cursors,
+or from the `bulkExport.queryHash` of a page an org admin read), and the
+`Chain ends:` line what holds each chain's last position: the page content, or a
+signed checkpoint. Save a page of `GET /v1/audit-vault/checkpoints` and pass it
+with `--checkpoints` (repeatable; a page, or a JSON array of pages): each signed
+checkpoint filed under a chain the walk holds is verified and held to the entry
+at its position, so a different `payloadHash` fails `CHECKPOINT_HASH_MISMATCH`,
+and one signed before `--as-of` above the last entry of a chain the walk holds to
+its tip fails `CHECKPOINT_ROW_MISSING`. A chain held from position 1 to a
+position a checkpoint signs is whole through it. `chains[].heldTo` in `--json`
+gives each chain's held position and what holds it.
+
+`--anchor-doc` on a walk compares each anchor document with the chain it signs,
+judged through `--as-of` less one second (a schema-chain walk through its
+checkpoint block when it applies one). With no `--as-of`, an anchor at or below
+the last entry the walk holds of its chain is judged and one above it is listed.
+On a chain held in part, an anchor outside the run held reads
+`chain_held_in_part`, and one of a chain the walk does not hold
+`chain_not_held`. The acknowledgements of lost history come from the
+platform-ops chain when the walk holds it whole (a walk under a platform key).
+The `Anchors:` lines name each document's chain and verdict.
+
+```bash
+agledger api GET /v1/audit-vault/checkpoints > checkpoints.json
+agledger verify bulk-pages --trust-anchor sha256:<digest> --checkpoints checkpoints.json \
+  --anchor-doc ./vault-anchors --as-of 2026-12-04T09:30:00Z
+```
 
 The keys an export embeds, and the ones `GET /v1/verification-keys` serves,
 come from the Server, so a key planted on the Server alone

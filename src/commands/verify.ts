@@ -19,6 +19,7 @@ import {
   type AgentPublicKeyJwk,
   type FederationKeyEntry,
   type FederationKeyHistoryDocument,
+  type AnchorDocumentInput,
   type KeyTrustReport,
   type SuppliedKeyEntry,
   type Uncomputable,
@@ -27,7 +28,7 @@ import {
   type RecordAuditExportInput,
 } from '@agledger/verify-core';
 import { BaseCommand, ErrorCode, ExitCode } from '../base.js';
-import { checkAsOf, exportEvidenceLines, loadAnchorDocuments, loadComplianceRecords, type InputRefusal } from '../util/anchor-inputs.js';
+import { checkAsOf, exportEvidenceLines, loadAnchorDocuments, loadCheckpointPages, loadComplianceRecords, type InputRefusal } from '../util/anchor-inputs.js';
 import { exportWalkFiles, isDirectory, walkReportLines, walkWhat, type PageFile, type VerdictSentences, type WalkResult } from '../util/export-walk.js';
 import { embeddedAuditExportJson, looksLikeHtml } from '../util/html-export.js';
 
@@ -137,11 +138,21 @@ export function walkWithFlags<R extends WalkResult>(r: R): R {
     chains: r.chains.map((c) => ({
       ...c,
       ...(c.sliceReason !== undefined ? { sliceReason: walkWording(c.sliceReason) } : {}),
+      heldTo: { ...c.heldTo, detail: walkWording(c.heldTo.detail), checkpoints: c.heldTo.checkpoints.map((o) => ({ ...o, detail: walkWording(o.detail) })) },
       result: resultWithFlags(c.result, walkWording),
     })),
     readTime: { ...r.readTime, ...(r.readTime.detail !== null ? { detail: walkWording(r.readTime.detail) } : {}) },
+    anchors: {
+      ...r.anchors,
+      acknowledgements: { ...r.anchors.acknowledgements, detail: walkWording(r.anchors.acknowledgements.detail) },
+      verdicts: r.anchors.verdicts.map((v) => ({ ...v, detail: walkWording(v.detail) })),
+    },
+    ...('query' in r ? { query: { ...r.query, detail: walkWording(r.query.detail) } } : {}),
   };
 }
+
+const CHECKPOINTS_SUGGESTION =
+  'Pass the JSON `agledger api GET /v1/audit-vault/checkpoints` returns, one page per file or a JSON array of its pages.';
 
 const ANCHOR_DOC_SUGGESTION =
   'Pass an anchor document file or a directory of them (aws s3 cp --recursive of s3://<bucket>/vault-anchors/ gives one), each the JSON the Server wrote to the anchor bucket.';
@@ -200,11 +211,12 @@ export default class Verify extends BaseCommand {
     'agledger verify audit-export.json --trust-anchor sha256:<64 hex> --compliance-record compliance-record.json',
     'agledger verify ./bulk-export-pages --trust-anchor sha256:<64 hex>',
     'agledger verify page-01.ndjson page-02.ndjson --trust-anchor sha256:<64 hex> --as-of 2026-12-04T09:30:00Z',
+    'agledger verify ./bulk-export-pages --trust-anchor sha256:<64 hex> --checkpoints checkpoints.json --anchor-doc ./vault-anchors --as-of 2026-12-04T09:30:00Z',
   ];
 
   // FILE is required, but checked in run() rather than by the parser, which
   // would name the missing argument without the stdin form.
-  static override usage = 'verify FILE... [--trust-anchor <value>...] [--distrusted-key <value>...] [--keys <value>] [--agent-keys <value>] [--federation-key <value>...] [--federation-key-history <value>...] [--allow-after-retirement] [--expected-entry-count <value>] [--anchor-doc <value>...] [--compliance-record <value>...] [--as-of <value>] [--require-key-id <value>] [--require-supplied-keys] [--json] [--quiet]';
+  static override usage = 'verify FILE... [--trust-anchor <value>...] [--distrusted-key <value>...] [--keys <value>] [--agent-keys <value>] [--federation-key <value>...] [--federation-key-history <value>...] [--allow-after-retirement] [--expected-entry-count <value>] [--anchor-doc <value>...] [--checkpoints <value>...] [--compliance-record <value>...] [--as-of <value>] [--require-key-id <value>] [--require-supplied-keys] [--json] [--quiet]';
 
   static override args = {
     file: Args.string({
@@ -317,7 +329,21 @@ export default class Verify extends BaseCommand {
         'document is listed as not comparable with its reason and changes no verdict. Only anchors signed at or before ' +
         'the export\'s anchorsJudgedThroughIat are judged. The bucket key a document was stored under is read from its ' +
         'path, and the document must name it. A plain sync copies the current version of each key; fetch every object ' +
-        'version to see a fork. A path that cannot be read, or a file that is not JSON, is exit 2. Audit-export files only.',
+        'version to see a fork. A path that cannot be read, or a file that is not JSON, is exit 2. An export walk judges ' +
+        'through --as-of (a schema-chain walk through its checkpoint block when it applies one), judges a chain it holds ' +
+        'in part only at the positions it holds (chain_held_in_part), and reads acknowledgements from the platform-ops ' +
+        'chain when it holds that chain whole.',
+    }),
+    checkpoints: Flags.string({
+      multiple: true,
+      multipleNonGreedy: true,
+      description:
+        'A page of GET /v1/audit-vault/checkpoints, or a JSON array of its pages. Repeatable. Export walks only. Each ' +
+        'signed checkpoint filed under a chain the walk holds is verified (claim, key, signature, key window) and held ' +
+        'to the entry at its position: a different payloadHash fails CHECKPOINT_HASH_MISMATCH, and one signed before ' +
+        '--as-of above the last entry of a chain the walk holds to its tip fails CHECKPOINT_ROW_MISSING. A walk verifies ' +
+        'each chain through the last position it holds; a checkpoint of that position holds the chain\'s end there, and a ' +
+        'chain held from position 1 to it is whole through it.',
     }),
     'compliance-record': Flags.string({
       multiple: true,
@@ -497,8 +523,16 @@ export default class Verify extends BaseCommand {
       );
     }
     if (walk !== null) {
-      this.verifyWalk(walk, flags, { trustAnchors, distrustedKeys, agentKeys, federationKeys, expectedEntryCount });
+      this.verifyWalk(walk, flags, { trustAnchors, distrustedKeys, agentKeys, federationKeys, expectedEntryCount, anchorDocuments });
       return;
+    }
+    if (flags.checkpoints !== undefined) {
+      this.failWith(
+        ErrorCode.INVALID_FIELD,
+        '--checkpoints applies to export walks (pages of GET /v1/audit-vault/export or GET /v1/audit-vault/schema-chain/export); an /audit-export embeds its chain\'s latest checkpoint.',
+        ExitCode.USAGE_ERROR,
+        'Drop --checkpoints: the export is held to the checkpoint it embeds.',
+      );
     }
 
     // One target that is no page: a record's audit export.
@@ -663,28 +697,19 @@ export default class Verify extends BaseCommand {
    */
   private verifyWalk(
     pages: PageFile[],
-    flags: { keys?: string; 'require-key-id'?: string; 'require-supplied-keys': boolean; 'allow-after-retirement': boolean; 'anchor-doc'?: string[]; 'compliance-record'?: string[]; 'as-of'?: string },
+    flags: { keys?: string; 'require-key-id'?: string; 'require-supplied-keys': boolean; 'allow-after-retirement': boolean; checkpoints?: string[]; 'compliance-record'?: string[]; 'as-of'?: string },
     inputs: {
       trustAnchors: string[];
       distrustedKeys: string[];
       agentKeys: Array<AgentPublicKeyJwk | AgentKeyEntry> | undefined;
       federationKeys: FederationKeyEntry[] | undefined;
       expectedEntryCount: number | undefined;
+      anchorDocuments: AnchorDocumentInput[] | undefined;
     },
   ): void {
     const kind = pages[0]?.kind ?? 'bulk';
     const what = walkWhat(kind);
-    // The inputs a walk does not read. An input a walk comes to read (anchor
-    // documents judged by a walk's read time, or a checkpoints file) is
-    // passed to verify-core in `options` below in place of its refusal here.
-    if (flags['anchor-doc'] !== undefined) {
-      this.failWith(
-        ErrorCode.INVALID_FIELD,
-        `--anchor-doc applies to audit-export files; a walk of ${what} carries no checkpoint read time to judge an anchor by.`,
-        ExitCode.USAGE_ERROR,
-        'Hold a record\'s chain to the anchor bucket with its GET /v1/records/{id}/audit-export document and --anchor-doc.',
-      );
-    }
+    // The inputs a walk does not read, refused by name before a verdict.
     if (flags['compliance-record'] !== undefined) {
       this.failWith(
         ErrorCode.INVALID_FIELD,
@@ -706,6 +731,7 @@ export default class Verify extends BaseCommand {
     if (asOfError !== null) {
       this.failWith(ErrorCode.INVALID_FIELD, asOfError, ExitCode.USAGE_ERROR, 'Give the instant the last page was read, as RFC 3339, such as 2026-12-04T09:30:00Z.');
     }
+    const checkpoints = flags.checkpoints === undefined ? undefined : this.loaded(loadCheckpointPages(flags.checkpoints), CHECKPOINTS_SUGGESTION);
 
     const publicKeys = flags.keys
       ? this.unwrapKeys(
@@ -717,7 +743,7 @@ export default class Verify extends BaseCommand {
           ),
         )
       : undefined;
-    const { trustAnchors, distrustedKeys, agentKeys, federationKeys, expectedEntryCount } = inputs;
+    const { trustAnchors, distrustedKeys, agentKeys, federationKeys, expectedEntryCount, anchorDocuments } = inputs;
     const options = {
       publicKeys,
       requireKeyId: flags['require-key-id'],
@@ -727,6 +753,8 @@ export default class Verify extends BaseCommand {
       federationKeys,
       allowAfterRetirement: flags['allow-after-retirement'],
       ...(asOf !== undefined ? { exportDate: asOf } : {}),
+      ...(anchorDocuments !== undefined ? { anchorDocuments } : {}),
+      ...(checkpoints !== undefined ? { checkpoints } : {}),
     };
     const texts = pages.map((p) => p.text);
     let result: WalkResult;

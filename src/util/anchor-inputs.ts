@@ -13,6 +13,7 @@ import {
   type AnchorDocumentInput,
   type AnchorVerdict,
   type ComplianceRecordInput,
+  type VaultCheckpointsPage,
   type VerifyExportResult,
 } from '@agledger/verify-core';
 
@@ -96,6 +97,35 @@ export function loadComplianceRecords(paths: readonly string[]): ComplianceRecor
   return out;
 }
 
+/**
+ * Read each `--checkpoints` file: a page of `GET /v1/audit-vault/checkpoints`
+ * or a JSON array of its pages, each kept as the Server sent it.
+ */
+export function loadCheckpointPages(paths: readonly string[]): VaultCheckpointsPage[] | InputRefusal {
+  const out: VaultCheckpointsPage[] = [];
+  for (const path of paths) {
+    let text: string;
+    try {
+      text = readFileSync(path, 'utf-8');
+    } catch (err) {
+      return { code: 'FILE_READ_ERROR', message: `Cannot read --checkpoints ${path}: ${(err as Error).message}` };
+    }
+    let doc: unknown;
+    try {
+      doc = JSON.parse(text);
+    } catch (err) {
+      return { code: 'INVALID_JSON_INPUT', message: `Cannot read --checkpoints ${path}: ${(err as Error).message}` };
+    }
+    for (const page of Array.isArray(doc) ? (doc as unknown[]) : [doc]) {
+      if (page === null || typeof page !== 'object' || Array.isArray(page) || !Array.isArray((page as { data?: unknown }).data)) {
+        return { code: 'INVALID_FIELD', message: `--checkpoints ${path} is not a page of GET /v1/audit-vault/checkpoints ({ data: [...] }) or an array of them.` };
+      }
+      out.push(page as VaultCheckpointsPage);
+    }
+  }
+  return out;
+}
+
 /** The `--as-of` refusal, or null when the value is an RFC 3339 instant. */
 export function checkAsOf(value: string): string | null {
   return Number.isNaN(instantMs(value)) ? `--as-of must be an RFC 3339 instant, such as 2026-12-04T09:30:00Z (got ${value}).` : null;
@@ -103,8 +133,10 @@ export function checkAsOf(value: string): string | null {
 
 const iso = (iat: number | null): string => (iat === null ? 'unknown' : new Date(iat * 1000).toISOString());
 
-function verdictLine(v: AnchorVerdict): string {
-  const where = v.position === null ? '' : `position ${v.position}: `;
+/** One anchor document's verdict as a line, naming its chain on a walk. */
+export function verdictLine(v: AnchorVerdict, chainKey?: string | null): string {
+  const at = [chainKey ?? null, v.position === null ? null : `position ${v.position}`].filter((x) => x !== null).join(' ');
+  const where = at === '' ? '' : `${at}: `;
   const tag = v.kind === 'agree' ? `agree, ${v.how === 'same_bytes' ? 'same envelope' : 'same tip'}`
     : v.kind === 'disagree' ? v.code
       : v.kind === 'accounted' ? `accounted, ${v.code}`
@@ -141,7 +173,7 @@ export function exportEvidenceLines(result: VerifyExportResult): string[] {
       const e = anchors.embeddedCheckpoint;
       lines.push(`  embedded checkpoint at position ${e.position}: ${e.found === 'absent' ? 'no document given holds it' : `held by ${e.source ?? 'a document'} (${e.found === 'same_bytes' ? 'same envelope' : 'same tip, re-signed'})`}${e.objectKey === null ? '' : `; the Server's unsigned hint names ${e.objectKey}`}`);
     }
-    lines.push(...anchors.verdicts.map(verdictLine));
+    lines.push(...anchors.verdicts.map((v) => verdictLine(v)));
   }
   const att = result.attestations;
   if (att.entries.length > 0 || att.otherRecords.length > 0) {

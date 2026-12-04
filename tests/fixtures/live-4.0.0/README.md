@@ -8,6 +8,8 @@ whose `nextCursor` is null, one page per file. Copied from
 - `bulk-ndjson`: `GET /v1/audit-vault/export?format=ndjson`, two pages, 69 entries on 26 chains;
 - `schema-json`: `GET /v1/audit-vault/schema-chain/export`, three pages, 8 entries;
 - `schema-serverwide`: the Server-wide schema chain, one page holding no entry;
+- `checkpoints.json`: that install's `GET /v1/audit-vault/checkpoints`, one page of
+  10 signed checkpoints, 9 of them at the last position of a chain the bulk walk holds;
 - `verification-keys.json`: that install's `GET /v1/verification-keys`. The pin
   is the SHA-256 of its first key's SPKI DER.
 

@@ -15,7 +15,9 @@ import {
   type KeyTrustReport,
   type VerifyBulkExportResult,
   type VerifySchemaChainExportResult,
+  type WalkAnchorsReport,
 } from '@agledger/verify-core';
+import { verdictLine } from './anchor-inputs.js';
 
 /** One page file of a walk, and where it sorts. */
 export interface PageFile {
@@ -254,6 +256,37 @@ function chainsSummary(chains: readonly ExportChainResult[]): string {
   return `${chains.length} (${chains.length - slices} whole, ${slices} held in part): ${verdicts}`;
 }
 
+function endsSummary(chains: readonly ExportChainResult[]): string {
+  const signed = chains.filter((c) => c.heldTo.by === 'signed_checkpoint').length;
+  const listed = chains.reduce((sum, c) => sum + c.heldTo.checkpoints.length, 0);
+  return `each verified through the last position the walk holds; ${signed} of ${chains.length} held there by a signed checkpoint, ${chains.length - signed} by the page content${listed > 0 ? ` (${listed} listed checkpoint${listed === 1 ? '' : 's'} compared)` : ' (--checkpoints holds a chain\'s end to a signed checkpoint)'}`;
+}
+
+function querySummary(filter: VerifyBulkExportResult['query']['filter']): string {
+  if (filter === null) return 'unknown';
+  return [
+    filter.from !== null ? `from ${filter.from}` : null,
+    filter.to !== null ? `to ${filter.to}` : 'no to bound',
+    filter.recordId !== null ? `recordId ${filter.recordId}` : null,
+    filter.agentId !== null ? `agentId ${filter.agentId}` : null,
+  ].filter((x) => x !== null).join(', ');
+}
+
+/** The anchor lines of a walk: the documents given, the read time they were judged through, and where acknowledgements came from. */
+function walkAnchorLines(anchors: WalkAnchorsReport): string[] {
+  if (anchors.applicability === 'skipped_no_input') return ['Anchors: none given (--anchor-doc reads documents from the anchor bucket).'];
+  const c = anchors.counts;
+  const compared = c.agree + c.disagree + c.accounted;
+  return [
+    `Anchors: ${anchors.verdicts.length} document(s): agree ${c.agree}, disagree ${c.disagree}, accounted ${c.accounted}, not comparable ${c.notComparable}${compared === 0 ? '; none was compared with a chain, so this run holds nothing to the bucket' : ''}.`,
+    anchors.judgedThroughIat === null
+      ? '  Judged through: no read time given; an anchor at or below a chain\'s last entry held is judged, one above it is listed (give --as-of to judge it).'
+      : `  Judged through: iat ${anchors.judgedThroughIat} (${new Date(anchors.judgedThroughIat * 1000).toISOString()}), from ${anchors.judgedThroughSource === 'exportDate' ? '--as-of' : 'the checkpoint block'}.`,
+    `  Lost history: ${anchors.acknowledgements.detail}`,
+    ...anchors.verdicts.map((v) => verdictLine(v, v.chainKey)),
+  ];
+}
+
 function readTimeSummary(result: WalkResult): string {
   const t = result.readTime;
   if (t.exportDate === null) return 'none given (--as-of dates the read of the last page)';
@@ -300,6 +333,11 @@ export function walkReportLines(result: WalkResult, files: readonly string[], se
     lines.push(`Schema chain: ${result.orgId === null ? 'the Server-wide registrations' : `org ${result.orgId}`} (${result.orgIdSource === 'signed' ? 'the org id the entries sign' : 'as the pages state it; no entry signs one'}), checkpoint key ${result.checkpointKey}`);
   }
   lines.push(`Chains: ${chainsSummary(result.chains)}`);
+  lines.push(`Chain ends: ${endsSummary(result.chains)}`);
+  if (result.kind === 'bulk') {
+    const q = result.query;
+    lines.push(`Query: ${q.established ? `${querySummary(q.filter)}, established by ${q.source === 'query_hash' ? 'the pages\' queryHash' : 'the walk\'s cursors'}` : `NOT established. ${q.detail}`}`);
+  }
   lines.push(`Read time: ${readTimeSummary(result)}`);
   if (result.readTime.detail !== null) lines.push(`  ${result.readTime.detail}`);
   if (keyTrust.status === 'walked') {
@@ -317,6 +355,7 @@ export function walkReportLines(result: WalkResult, files: readonly string[], se
   }
   for (const f of keyTrust.findings) lines.push(`Key finding: ${f.code}${f.keyId ? ` (${f.keyId})` : ''}: ${f.detail}${marked(f.code)}`);
   for (const n of keyTrust.notes) lines.push(`Key note: ${n.keyId ? `(${n.keyId}) ` : ''}${sentences.note(n.detail)}`);
+  lines.push(...walkAnchorLines(result.anchors));
   lines.push(`Page findings: ${result.findings.length}`);
   for (const f of result.findings) lines.push(`  ${f.code}${f.page === 0 ? '' : ` on page ${f.page}`}: ${f.detail}`);
   // Every chain reads not anchored without a pin, as the headline says; the
