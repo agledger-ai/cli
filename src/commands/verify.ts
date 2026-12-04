@@ -124,7 +124,8 @@ function keyTrustWithFlags(trust: KeyTrustReport, word: (text: string) => string
 
 /** verify-core's prose on a walk, worded for this command's flags: its `exportDate` is `--as-of`. */
 export function walkWording(text: string): string {
-  return flagWording(text).replaceAll(/\bas exportDate\b/g, 'with --as-of').replaceAll(/\bexportDate\b/g, '--as-of');
+  // The option is --as-of here; a page's own exportMetadata.exportDate keeps its name.
+  return flagWording(text).replaceAll(/\bas exportDate\b/g, 'with --as-of').replaceAll(/(?<![.\w])exportDate\b/g, '--as-of');
 }
 
 /** A walk result with every prose string in it worded by {@link walkWording}. */
@@ -211,7 +212,7 @@ export default class Verify extends BaseCommand {
     'agledger verify audit-export.json --trust-anchor sha256:<64 hex> --compliance-record compliance-record.json',
     'agledger verify ./bulk-export-pages --trust-anchor sha256:<64 hex>',
     'agledger verify page-01.ndjson page-02.ndjson --trust-anchor sha256:<64 hex> --as-of 2026-12-04T09:30:00Z',
-    'agledger verify ./bulk-export-pages --trust-anchor sha256:<64 hex> --checkpoints checkpoints.json --anchor-doc ./vault-anchors --as-of 2026-12-04T09:30:00Z',
+    'agledger verify ./bulk-export-pages --trust-anchor sha256:<64 hex> --checkpoints checkpoints.json --anchor-doc ./vault-anchors',
   ];
 
   // FILE is required, but checked in run() rather than by the parser, which
@@ -226,12 +227,15 @@ export default class Verify extends BaseCommand {
         'GET /v1/audit-vault/export (the bulk export) or GET /v1/audit-vault/schema-chain/export: one or more page files, ' +
         'JSON or NDJSON (?format=ndjson), or the directory that holds them. A walk is every page from the first to the ' +
         'one whose nextCursor is null, each saved to its own file; the pages are put in walk order by what they hold ' +
-        '(entry id on the bulk export, chain position on the schema chain), whatever the files are named. It is verified ' +
+        '(entry id on the bulk export, chain position on the schema chain; a page with no entry, as a held-back retry ' +
+        'can be, where its nextCursor resumes), whatever the files are named. It is verified ' +
         'chain by chain, each chain as a record export of its entries would be, with the keys every page carries merged; ' +
         'bytes that differ between pages under one id fail EXPORT_PAGE_CONFLICT. A chain the walk holds from position 1 ' +
         'to the end of the walk gets the full verdict; one it holds from a later position, one in a walk that stops ' +
         'before its end, and every chain of a query with a to bound, is held in part and reads VERIFIED, NOT ANCHORED at ' +
-        'best. The verdict is the worst chain\'s.',
+        'best. Each page states when the Server read it (exportMetadata.exportDate): a batched entry served on a page ' +
+        'without its inclusion proof reads as waiting for its batch head when written within 300 seconds before that ' +
+        'page\'s read time, and fails BATCH_UNATTESTED when written earlier. The verdict is the worst chain\'s.',
     }),
   };
 
@@ -330,7 +334,8 @@ export default class Verify extends BaseCommand {
         'the export\'s anchorsJudgedThroughIat are judged. The bucket key a document was stored under is read from its ' +
         'path, and the document must name it. A plain sync copies the current version of each key; fetch every object ' +
         'version to see a fork. A path that cannot be read, or a file that is not JSON, is exit 2. An export walk judges ' +
-        'through --as-of (a schema-chain walk through its checkpoint block when it applies one), judges a chain it holds ' +
+        'through its latest page\'s read time less one second (a schema-chain walk through its checkpoint block when it ' +
+        'applies one; --as-of for pages that state no read time), judges a chain it holds ' +
         'in part only at the positions it holds (chain_held_in_part), and reads acknowledgements from the platform-ops ' +
         'chain when it holds that chain whole.',
     }),
@@ -341,7 +346,7 @@ export default class Verify extends BaseCommand {
         'A page of GET /v1/audit-vault/checkpoints, or a JSON array of its pages. Repeatable. Export walks only. Each ' +
         'signed checkpoint filed under a chain the walk holds is verified (claim, key, signature, key window) and held ' +
         'to the entry at its position: a different payloadHash fails CHECKPOINT_HASH_MISMATCH, and one signed before ' +
-        '--as-of above the last entry of a chain the walk holds to its tip fails CHECKPOINT_ROW_MISSING. A walk verifies ' +
+        'the walk\'s read time above the last entry of a chain the walk holds to its tip fails CHECKPOINT_ROW_MISSING. A walk verifies ' +
         'each chain through the last position it holds; a checkpoint of that position holds the chain\'s end there, and a ' +
         'chain held from position 1 to it is whole through it.',
     }),
@@ -357,10 +362,12 @@ export default class Verify extends BaseCommand {
     }),
     'as-of': Flags.string({
       description:
-        'When the last page of an export walk was read, as RFC 3339. A batched entry the walk carries with no ' +
-        'inclusion proof, written within 300 seconds before it, reads as waiting for its batch head; without it every ' +
-        'such entry fails BATCH_UNATTESTED, and the output lists them. A schema-chain walk dates its read from the ' +
-        'pages\' checkpoint blocks when it is not given. Export walks only: an audit export carries its own read time.',
+        'When the last page of an export walk was read, as RFC 3339, for pages that state no read time (a Server ' +
+        'before 4.0.0 serves those); each page that states one (exportMetadata.exportDate) is read at its own. A ' +
+        'batched entry with no inclusion proof on such a page, written within 300 seconds before it, reads as waiting ' +
+        'for its batch head; with neither, every such entry fails BATCH_UNATTESTED, and the output lists them. A ' +
+        'schema-chain page that states no read time is dated by the pages\' checkpoint blocks when --as-of is not ' +
+        'given. Export walks only: an audit export carries its own read time.',
     }),
     'require-key-id': Flags.string({
       description:

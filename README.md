@@ -191,7 +191,8 @@ bulk export) or `GET /v1/audit-vault/schema-chain/export`: every page from the
 first to the one whose `nextCursor` is null, each saved to its own file, JSON or
 NDJSON (`?format=ndjson`). Give the page files, or the directory that holds
 them and nothing else; the pages are put in walk order by what they hold, not by
-their names.
+their names (a page with no entry, as a held-back retry can be, sits where its
+`nextCursor` resumes).
 
 ```bash
 # Save each page of the walk to its own file: the first page, then each next
@@ -221,10 +222,14 @@ at best, exit 3 under a `--trust-anchor`, and the output lists each such chain
 with why. A schema-chain walk is also held to the org id its entries sign and to
 the checkpoint key derived from it. The verdict is the worst chain's, with the
 same headline words and exit codes as an export; a walk that holds no entries
-reaches no verdict (`EMPTY_WALK`, exit 2). `--as-of <RFC 3339>` dates the read of
-the last page, so a batched entry written within 300 seconds before it that no
-batch head covers yet reads as waiting for its head; without it each such entry
-fails `BATCH_UNATTESTED` and the output names the flag. `--expected-entry-count`
+reaches no verdict (`EMPTY_WALK`, exit 2). Each page states when the Server read
+it (`exportMetadata.exportDate`), and a batched entry served on a page without
+its inclusion proof is judged against that page's own read time: written within
+300 seconds before it, the entry reads as waiting for its batch head; written
+earlier, it fails `BATCH_UNATTESTED`. `--as-of <RFC 3339>` is when the last page
+was read, for pages that state no read time (a Server before 4.0.0 serves
+those); with neither, each such entry fails `BATCH_UNATTESTED` and the output
+names the flag. The `Read time:` line says which source dated the walk. `--expected-entry-count`
 holds a schema-chain walk, and `--keys`, `--require-key-id`,
 `--require-supplied-keys`, `--agent-keys` and `--federation-key` apply as on an
 export. `--json` carries verify-core's walk result (`walk`, `chains`, `findings`,
@@ -239,15 +244,18 @@ signed checkpoint. Save a page of `GET /v1/audit-vault/checkpoints` and pass it
 with `--checkpoints` (repeatable; a page, or a JSON array of pages): each signed
 checkpoint filed under a chain the walk holds is verified and held to the entry
 at its position, so a different `payloadHash` fails `CHECKPOINT_HASH_MISMATCH`,
-and one signed before `--as-of` above the last entry of a chain the walk holds to
-its tip fails `CHECKPOINT_ROW_MISSING`. A chain held from position 1 to a
+and one signed before the walk's read time above the last entry of a chain the
+walk holds to its tip fails `CHECKPOINT_ROW_MISSING`. A chain held from position 1 to a
 position a checkpoint signs is whole through it. `chains[].heldTo` in `--json`
 gives each chain's held position and what holds it.
 
 `--anchor-doc` on a walk compares each anchor document with the chain it signs,
-judged through `--as-of` less one second (a schema-chain walk through its
-checkpoint block when it applies one). With no `--as-of`, an anchor at or below
-the last entry the walk holds of its chain is judged and one above it is listed.
+judged through the latest page read time less one second (a schema-chain walk
+through its checkpoint block when it applies one; `--as-of` for pages that state
+no read time). With no read time, an anchor at or below the last entry the walk
+holds of its chain is judged and one above it is listed. Where more than one
+failure applies to a chain, the first failure named is an acknowledgement that
+does not verify, then a fork, then a cut or a rewrite.
 On a chain held in part, an anchor outside the run held reads
 `chain_held_in_part`, and one of a chain the walk does not hold
 `chain_not_held`. The acknowledgements of lost history come from the
@@ -257,7 +265,7 @@ The `Anchors:` lines name each document's chain and verdict.
 ```bash
 agledger api GET /v1/audit-vault/checkpoints > checkpoints.json
 agledger verify bulk-pages --trust-anchor sha256:<digest> --checkpoints checkpoints.json \
-  --anchor-doc ./vault-anchors --as-of 2026-12-04T09:30:00Z
+  --anchor-doc ./vault-anchors
 ```
 
 The keys an export embeds, and the ones `GET /v1/verification-keys` serves,

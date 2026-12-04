@@ -26,6 +26,13 @@ export interface PageFile {
   kind: 'bulk' | 'schema-chain';
   /** The first entry's id (bulk) or chain position (schema chain); null on a page with no entry. */
   first: string | number | null;
+  /**
+   * On a page with no entry, where its `nextCursor` resumes: the entry id it
+   * resumes after (bulk) or the offset it resumes at (schema chain). A
+   * held-back page can be empty and hand back the cursor it was sent, so it
+   * sits right after the page that issued that cursor. Null when it has none.
+   */
+  resume: string | number | null;
 }
 
 /** Why the targets cannot be read as one walk, and the error code that says so. */
@@ -74,7 +81,7 @@ function readPageFile(path: string): PageFile | null {
     const kind = auditVaultExportKind(page);
     if (kind === null || !isObject(page)) return null;
     const row = (page['data'] as unknown[])[0];
-    return { path, text, kind, first: firstOf(kind, row) };
+    return { path, text, kind, first: firstOf(kind, row), resume: resumeOf(kind, page['nextCursor']) };
   }
   // NDJSON: a metadata line, then the entry lines.
   const meta = whole ?? firstLine(text);
@@ -88,7 +95,21 @@ function readPageFile(path: string): PageFile | null {
   } catch {
     row = undefined;
   }
-  return { path, text, kind, first: firstOf(kind, row) };
+  return { path, text, kind, first: firstOf(kind, row), resume: resumeOf(kind, meta['nextCursor']) };
+}
+
+/** Where a page's `nextCursor` resumes: the entry id after which (bulk) or the offset at which (schema chain); null when it does not decode. */
+function resumeOf(kind: PageFile['kind'], cursor: unknown): string | number | null {
+  if (typeof cursor !== 'string' || cursor === '') return null;
+  let value: unknown;
+  try {
+    value = JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8'));
+  } catch {
+    return null;
+  }
+  if (!isObject(value)) return null;
+  if (kind === 'bulk') return typeof value['after_id'] === 'string' ? value['after_id'].toLowerCase() : null;
+  return typeof value['offset'] === 'number' ? value['offset'] : null;
 }
 
 export function isDirectory(path: string): boolean {
@@ -110,7 +131,10 @@ function pageFilesIn(dir: string): string[] {
 /**
  * The pages in walk order, taken from what they hold, not from their names:
  * the bulk export is served in entry-id order and the schema chain in
- * position order. A page with no entry sorts last.
+ * position order. A page with no entry sits where its `nextCursor` resumes,
+ * after the page that issued that cursor (a held-back page, empty, hands
+ * back the cursor it was sent). A page with no entry and no cursor sorts
+ * last.
  */
 function ordered(pages: PageFile[]): PageFile[] | WalkRefusal {
   if (new Set(pages.map((p) => p.kind)).size > 1) {
@@ -119,10 +143,15 @@ function ordered(pages: PageFile[]): PageFile[] | WalkRefusal {
       message: 'The files hold pages of both GET /v1/audit-vault/export and GET /v1/audit-vault/schema-chain/export. Verify each walk on its own.',
     };
   }
+  const key = (p: PageFile): { at: string | number; rank: number } | null =>
+    p.first !== null ? { at: p.first, rank: 0 } : p.resume !== null ? { at: p.resume, rank: 1 } : null;
   return [...pages].sort((a, b) => {
-    if (a.first === null || b.first === null) return a.first === b.first ? a.path.localeCompare(b.path) : a.first === null ? 1 : -1;
-    if (a.first < b.first) return -1;
-    return a.first > b.first ? 1 : 0;
+    const ka = key(a);
+    const kb = key(b);
+    if (ka === null || kb === null) return ka === kb ? a.path.localeCompare(b.path) : ka === null ? 1 : -1;
+    if (ka.at !== kb.at) return ka.at < kb.at ? -1 : 1;
+    if (ka.rank !== kb.rank) return ka.rank - kb.rank;
+    return a.path.localeCompare(b.path);
   });
 }
 
@@ -280,18 +309,27 @@ function walkAnchorLines(anchors: WalkAnchorsReport): string[] {
   return [
     `Anchors: ${anchors.verdicts.length} document(s): agree ${c.agree}, disagree ${c.disagree}, accounted ${c.accounted}, not comparable ${c.notComparable}${compared === 0 ? '; none was compared with a chain, so this run holds nothing to the bucket' : ''}.`,
     anchors.judgedThroughIat === null
-      ? '  Judged through: no read time given; an anchor at or below a chain\'s last entry held is judged, one above it is listed (give --as-of to judge it).'
-      : `  Judged through: iat ${anchors.judgedThroughIat} (${new Date(anchors.judgedThroughIat * 1000).toISOString()}), from ${anchors.judgedThroughSource === 'exportDate' ? '--as-of' : 'the checkpoint block'}.`,
+      ? '  Judged through: no page states its read time and none was given; an anchor at or below a chain\'s last entry held is judged, one above it is listed (give --as-of, the time the last page was read, to judge it).'
+      : `  Judged through: iat ${anchors.judgedThroughIat} (${new Date(anchors.judgedThroughIat * 1000).toISOString()}), from ${judgedThroughFrom(anchors.judgedThroughSource)}.`,
     `  Lost history: ${anchors.acknowledgements.detail}`,
     ...anchors.verdicts.map((v) => verdictLine(v, v.chainKey)),
   ];
 }
 
+function judgedThroughFrom(source: WalkAnchorsReport['judgedThroughSource']): string {
+  return source === 'pages' ? 'the latest page\'s own read time (exportMetadata.exportDate), less one second'
+    : source === 'exportDate' ? '--as-of, less one second'
+      : 'the checkpoint block';
+}
+
 function readTimeSummary(result: WalkResult): string {
   const t = result.readTime;
-  if (t.exportDate === null) return 'none given (--as-of dates the read of the last page)';
-  if (t.source === 'option') return `${t.exportDate}, given with --as-of`;
-  return `${t.exportDate}, the latest checkpointEvidence.evidenceReadAt the pages state`;
+  if (t.exportDate === null) return 'none: no page states its read time (exportMetadata.exportDate) and --as-of was not given';
+  const from = t.source === 'pages' ? 'each page read at its own exportMetadata.exportDate'
+    : t.source === 'option' ? 'given with --as-of, for pages that state no read time'
+      : t.source === 'checkpoint_evidence' ? 'the latest checkpointEvidence.evidenceReadAt the pages state, for pages that state no read time'
+        : 'pages that state their read time read at it, and the rest dated by --as-of or the checkpoint block';
+  return `${t.exportDate} (latest), ${from}`;
 }
 
 function serverStatement(result: WalkResult): string {

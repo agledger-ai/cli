@@ -2605,7 +2605,7 @@ describe('verify command: a walk of the bulk or schema-chain export', () => {
     const dated = human(`verify ${files.join(' ')} --trust-anchor ${PIN} --as-of 2026-12-04T17:26:00Z`);
     expect(dated.status).toBe(3);
     expect(dated.stdout).toContain('3 of the walk\'s 26 chains read as not anchored, 3 with no signature of their own verified (each entry waiting for its batch head, or written before the install began signing).');
-    expect(dated.stdout).toContain('Read time: 2026-12-04T17:26:00Z, given with --as-of');
+    expect(dated.stdout).toContain('Read time: 2026-12-04T17:26:00Z (latest), given with --as-of, for pages that state no read time');
   });
 
   it('verifies a schema-chain walk under the pin, with the org its entries sign, and holds it to --expected-entry-count', () => {
@@ -2681,7 +2681,7 @@ describe('verify command: a walk of the bulk or schema-chain export', () => {
     const r = human(`verify ${d} --trust-anchor ${PIN} --anchor-doc ${anchor} --as-of 2026-12-04T17:26:00Z`);
     expect(r.status).toBe(0);
     expect(r.stdout).toContain('Anchors: 1 document(s): agree 0, disagree 0, accounted 0, not comparable 1; none was compared with a chain, so this run holds nothing to the bucket.');
-    expect(r.stdout).toContain('Judged through: iat 1796405159 (2026-12-04T17:25:59.000Z), from --as-of.');
+    expect(r.stdout).toContain('Judged through: iat 1796405159 (2026-12-04T17:25:59.000Z), from --as-of, less one second.');
     expect(r.stdout).toContain('[not comparable, chain_not_held] 611beb82-9c8f-4d75-9288-444f15ff73a3: ');
     const json = JSON.parse(run(`verify ${d} --trust-anchor ${PIN} --anchor-doc ${anchor} --json`).stdout) as { anchors: { applicability: string; judgedThroughIat: number | null; verdicts: Array<{ chainKey: string; reason: string }> } };
     expect(json.anchors.judgedThroughIat).toBeNull();

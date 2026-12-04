@@ -13,4 +13,11 @@ whose `nextCursor` is null, one page per file. Copied from
 - `verification-keys.json`: that install's `GET /v1/verification-keys`. The pin
   is the SHA-256 of its first key's SPKI DER.
 
+These pages were served before the Server stated a page's read time, so they
+carry no `exportMetadata.exportDate`, and the NDJSON metadata lines no
+`hasMore`. They exercise the path for pages that state none: dated by
+`--as-of` or, on the schema chain, by `checkpointEvidence.evidenceReadAt`. The
+conformance corpus's `bulk` and `schema-chain` walks (`testdata/conformance/`)
+carry it.
+
 Tests edit copies in a temporary directory, never these files.
