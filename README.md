@@ -394,6 +394,56 @@ the same as `@agledger/verify`'s `agledger-verify` and the Python
 `agledger-verify`'s, and `--json` output carries their `verdict` (`trusted`,
 `unanchored`, `unverifiable` or `failed`).
 
+### The org-read log
+
+Every read an org admin makes of another party's record is a leaf of a
+per-org RFC 9162 Merkle tree, and the Server signs a tree head over it on a
+schedule. `agledger verify` takes what the read-log API serves, detected by
+what each file holds:
+
+```bash
+agledger api GET /v1/verification-keys > keys.json
+agledger api GET /v1/audit/org-reads/checkpoints > checkpoints.json
+agledger api GET /v1/audit/org-reads -F limit=200 > org-reads.json
+
+# One tree head: an item of the checkpoint listing, or the cosign response
+jq '.data[0]' checkpoints.json > checkpoint.json
+agledger verify checkpoint.json --keys keys.json --trust-anchor sha256:<64 hex>
+
+# A read is in it: the proof for one leaf, walked from that leaf's row
+agledger api GET "/v1/audit/org-reads/checkpoints/$(jq -r .id checkpoint.json)/proof" -F leaf=0 > proof.json
+agledger verify checkpoint.json --proof proof.json --leaf org-reads.json --keys keys.json --trust-anchor sha256:<64 hex>
+
+# Both listings, walked together: every signed root the leaves reach is recomputed
+agledger verify org-reads.json checkpoints.json --keys keys.json --trust-anchor sha256:<64 hex>
+```
+
+- A **tree head**'s signed claim is held to the tree size, root, org, log,
+  key id and `checkpointAt` served beside it, and its signature to the key
+  `--keys` gives (required: a tree head carries no key), walked from
+  `--trust-anchor` and placed in the key's window at `checkpointAt`.
+- **`--proof`** is held to that tree head (index, tree size, root) and its
+  audit path walked from the leaf to the signed root
+  (`TENANT_READ_PROOF_INVALID`). **`--leaf`** takes a row of
+  `GET /v1/audit/org-reads`, or a page holding the row at the proof's index:
+  the listing serves no envelope, so the row's leaf hash is placed in the tree
+  and its other columns are bound to nothing signed (`leaf.fieldsBound:
+  false`). A dump's `org_admin_reads` row saved as JSON carries its envelope:
+  its leaf hash is recomputed from those bytes and its columns are held to its
+  signed claim.
+- A **walk** of both listings recomputes the root of every tree head the
+  leaves reach from index 0 (`TENANT_CHECKPOINT_ROOT_MISMATCH`). `heldTo`
+  names the largest tree head that holds the leaves, and the leaves after it
+  that only the listing holds.
+- **`--cosign-key <witnessKeyId>=<base64 SPKI>`** verifies a witness
+  co-signature over the tree head's envelope bytes (the decoded
+  `coseSign1Base64`), read as hex or base64;
+  `--require-cosignature` fails a tree head without one
+  (`TENANT_CHECKPOINT_COSIGNATURE_INVALID`).
+
+The verdicts and exit codes are the ones an export gets. `--json` carries a
+`kind` of `org-read-checkpoint`, `org-read-proof` or `org-read-log`.
+
 ## Agent-native DX
 
 - `--json` on every command (auto when stdout is piped)

@@ -14,6 +14,10 @@ import {
   belowFloorNotice,
   runtimeBelowFloor,
   verifyAuditExport,
+  verifyOrgReadCheckpoint,
+  verifyOrgReadLog,
+  verifyOrgReadProof,
+  orgReadDocumentKind,
   normalizeFederationKey,
   type AgentKeyEntry,
   type AgentPublicKeyJwk,
@@ -26,11 +30,15 @@ import {
   type Verdict,
   type VerifyExportResult,
   type RecordAuditExportInput,
+  type OrgReadCheckpointInput,
+  type OrgReadProofInput,
+  type VerifyOrgReadOptions,
 } from '@agledger/verify-core';
 import { BaseCommand, ErrorCode, ExitCode } from '../base.js';
 import { checkAsOf, exportEvidenceLines, loadAnchorDocuments, loadCheckpointPages, loadComplianceRecords, type InputRefusal } from '../util/anchor-inputs.js';
 import { exportWalkFiles, isDirectory, walkReportLines, walkWhat, type PageFile, type VerdictSentences, type WalkResult } from '../util/export-walk.js';
 import { embeddedAuditExportJson, looksLikeHtml } from '../util/html-export.js';
+import { COSIGN_KEY_SHAPE, logLines, parseCosignKeys, proofLines, readLogFiles, readLogWithFlags, readLogWording, treeHeadLines, type ReadLogFile, type ReadLogResult } from '../util/read-log.js';
 
 /** A --trust-anchor was given and the run did not anchor to it; the code `agledger-verify` gives. */
 export const EXIT_NOT_ANCHORED = 3;
@@ -189,11 +197,11 @@ const WALK_SENTENCES: VerdictSentences = {
  */
 export default class Verify extends BaseCommand {
   static override description =
-    'Verify a record audit export, or a walk of the bulk or schema-chain export, offline (COSE_Sign1 envelope, RFC 9052; ML-DSA, ES384, ES256 or Ed25519).';
+    'Verify a record audit export, a walk of the bulk or schema-chain export, or the org-read log (a signed tree head, an inclusion proof, or pages of its listings), offline (COSE_Sign1 envelope, RFC 9052; ML-DSA, ES384, ES256 or Ed25519).';
 
   static override exitCodes = [
     [0, 'verified, no failures (read the verdict: trusted with a --trust-anchor, unanchored without one)'],
-    [1, 'verification FAILED: the chain or the key statements do not hold up. The only code that is evidence of tampering'],
+    [1, 'verification FAILED: the chain, the read log or the key statements do not hold up. The only code that is evidence of tampering'],
     [2, "no verdict: a file is missing or unreadable, it is neither a record's audit export nor a page of the bulk or schema-chain export, a flag is wrong, an export walk holds no entries (EMPTY_WALK), or this Node.js is older than 24.6.0 (RUNTIME_BELOW_FLOOR: nothing is checked)"],
     [EXIT_NOT_ANCHORED, 'NOT ANCHORED: a --trust-anchor was given and did not anchor the run (an export from another Server, or a pin from before the Server moved to ML-DSA), entries rest on an Ed25519, ES256 or ES384 key no history seal covers, or an export walk holds a chain only in part (each is listed with why)'],
     [EXIT_UNVERIFIABLE, 'COULD NOT VERIFY: the export was read, this host refused to compute some of its signatures under algorithms this verifier supports, and it would be valid if the checks this host refused had verified; nothing was refuted'],
@@ -213,11 +221,14 @@ export default class Verify extends BaseCommand {
     'agledger verify ./bulk-export-pages --trust-anchor sha256:<64 hex>',
     'agledger verify page-01.ndjson page-02.ndjson --trust-anchor sha256:<64 hex> --as-of 2026-12-04T09:30:00Z',
     'agledger verify ./bulk-export-pages --trust-anchor sha256:<64 hex> --checkpoints checkpoints.json --anchor-doc ./vault-anchors',
+    'agledger verify org-read-checkpoint.json --keys vault-keys.json --trust-anchor sha256:<64 hex>',
+    'agledger verify org-read-checkpoint.json --proof proof.json --leaf org-read.json --keys vault-keys.json --trust-anchor sha256:<64 hex>',
+    'agledger verify org-reads.json org-read-checkpoints.json --keys vault-keys.json --trust-anchor sha256:<64 hex>',
   ];
 
   // FILE is required, but checked in run() rather than by the parser, which
   // would name the missing argument without the stdin form.
-  static override usage = 'verify FILE... [--trust-anchor <value>...] [--distrusted-key <value>...] [--keys <value>] [--agent-keys <value>] [--federation-key <value>...] [--federation-key-history <value>...] [--allow-after-retirement] [--expected-entry-count <value>] [--anchor-doc <value>...] [--checkpoints <value>...] [--compliance-record <value>...] [--as-of <value>] [--require-key-id <value>] [--require-supplied-keys] [--json] [--quiet]';
+  static override usage = 'verify FILE... [--trust-anchor <value>...] [--distrusted-key <value>...] [--keys <value>] [--agent-keys <value>] [--federation-key <value>...] [--federation-key-history <value>...] [--allow-after-retirement] [--expected-entry-count <value>] [--anchor-doc <value>...] [--checkpoints <value>...] [--compliance-record <value>...] [--as-of <value>] [--require-key-id <value>] [--require-supplied-keys] [--proof <value>] [--leaf <value>] [--cosign-key <value>...] [--require-cosignature] [--json] [--quiet]';
 
   static override args = {
     file: Args.string({
@@ -235,7 +246,12 @@ export default class Verify extends BaseCommand {
         'before its end, and every chain of a query with a to bound, is held in part and reads VERIFIED, NOT ANCHORED at ' +
         'best. Each page states when the Server read it (exportMetadata.exportDate): a batched entry served on a page ' +
         'without its inclusion proof reads as waiting for its batch head when written within 300 seconds before that ' +
-        'page\'s read time, and fails BATCH_UNATTESTED when written earlier. The verdict is the worst chain\'s.',
+        'page\'s read time, and fails BATCH_UNATTESTED when written earlier. The verdict is the worst chain\'s. ' +
+        'Or the org-read log as the API serves it: one tree head (an item of GET /v1/audit/org-reads/checkpoints, or the ' +
+        'cosign response), whose signed claim is held to the fields served beside it and whose signature to the key ' +
+        '--keys gives, placed in the key\'s window at checkpointAt; or pages of GET /v1/audit/org-reads and of its ' +
+        'checkpoints, any number in any order, walked together: the root of every tree head the leaves reach from index ' +
+        '0 is recomputed and held to its signed root.',
     }),
   };
 
@@ -369,6 +385,33 @@ export default class Verify extends BaseCommand {
         'schema-chain page that states no read time is dated by the pages\' checkpoint blocks when --as-of is not ' +
         'given. Export walks only: an audit export carries its own read time.',
     }),
+    proof: Flags.string({
+      description:
+        'An org-read inclusion proof (GET /v1/audit/org-reads/checkpoints/{id}/proof?leaf=<n>), verified against the ' +
+        'tree head given as the file: index, tree size and root against the tree head, then the audit path from the leaf ' +
+        'to the signed root. A failure is TENANT_READ_PROOF_INVALID.',
+    }),
+    leaf: Flags.string({
+      description:
+        'The org-read leaf --proof is walked from: a row of GET /v1/audit/org-reads (or a page holding the row at the ' +
+        'proof\'s index), whose leaf hash is placed in the tree and whose other columns are bound to nothing signed, since ' +
+        'the listing serves no envelope; or a dump\'s org_admin_reads row as JSON, whose leaf hash is recomputed from its ' +
+        'envelope bytes (TENANT_READ_LEAF_HASH_MISMATCH) and whose columns are held to its signed claim. Without it the ' +
+        'proof\'s own leafHash is walked.',
+    }),
+    'cosign-key': Flags.string({
+      multiple: true,
+      multipleNonGreedy: true,
+      description:
+        '<witnessKeyId>=<key>: a witness public key, as base64 SPKI DER (Ed25519, ECDSA P-256 or P-384, or ML-DSA), for ' +
+        'the witnessKeyId an org-read tree head carries. The co-signature is verified over the tree head\'s envelope bytes ' +
+        '(the decoded coseSign1Base64), read as hex or base64, ECDSA as raw r||s or DER; one that does not verify fails ' +
+        'TENANT_CHECKPOINT_COSIGNATURE_INVALID. Repeatable.',
+    }),
+    'require-cosignature': Flags.boolean({
+      description: 'An org-read tree head without a co-signature verified under a --cosign-key fails TENANT_CHECKPOINT_COSIGNATURE_INVALID.',
+      default: false,
+    }),
     'require-key-id': Flags.string({
       description:
         'Require every entry to reference this keyId. Rejects otherwise-valid exports ' +
@@ -500,6 +543,14 @@ export default class Verify extends BaseCommand {
       }
     }
 
+    // The org-read log: a tree head, an inclusion proof against one, or pages of its two listings.
+    const readLog = readLogFiles(targets);
+    if (readLog !== null) {
+      this.verifyReadLog(readLog, flags, trustAnchors, distrustedKeys);
+      return;
+    }
+    this.refuseReadLogFlags(flags);
+
     const agentKeys = flags['agent-keys']
       ? this.unwrapAgentKeys(
           this.readJsonSource(
@@ -589,6 +640,12 @@ export default class Verify extends BaseCommand {
       file === '-' ? 'stdin' : `audit export ${file}`,
       exportSuggestion,
     ) as RecordAuditExportInput;
+    // A read-log document on stdin is read as one given by path is.
+    const readLogKind = orgReadDocumentKind(exportData);
+    if (readLogKind !== null) {
+      this.verifyReadLog([{ path: 'stdin', kind: readLogKind, value: exportData }], flags, trustAnchors, distrustedKeys);
+      return;
+    }
     // A page file is read as a walk above. A page that reaches here came on
     // stdin: refused by name, with verify-core's sentence, and no verdict.
     const otherExport = auditVaultExportKind(exportData);
@@ -684,6 +741,187 @@ export default class Verify extends BaseCommand {
     if (verdict === 'failed') this.exit(ExitCode.GENERAL_ERROR);
     if (verdict === 'unverifiable') this.exit(EXIT_UNVERIFIABLE);
     if (verdict === 'unanchored' && pinned) this.exit(EXIT_NOT_ANCHORED);
+  }
+
+  /** The read-log flags, refused by name on any other input. */
+  private refuseReadLogFlags(flags: { proof?: string; leaf?: string; 'cosign-key'?: string[]; 'require-cosignature': boolean }): void {
+    const given = [
+      flags.proof !== undefined ? '--proof' : null,
+      flags.leaf !== undefined ? '--leaf' : null,
+      flags['cosign-key'] !== undefined ? '--cosign-key' : null,
+      flags['require-cosignature'] ? '--require-cosignature' : null,
+    ].filter((f): f is string => f !== null);
+    if (given.length > 0) {
+      this.failWith(
+        ErrorCode.INVALID_FIELD,
+        `${given.join(', ')} ${given.length === 1 ? 'applies' : 'apply'} to the org-read log: a tree head of GET /v1/audit/org-reads/checkpoints as the file.`,
+        ExitCode.USAGE_ERROR,
+        'Give the tree head as the file: agledger verify <checkpoint.json> --proof <proof.json> --leaf <entry.json> --keys <keys.json>.',
+      );
+    }
+  }
+
+  /**
+   * Verify the org-read log: one tree head, an inclusion proof against it
+   * (--proof, --leaf), or pages of the two listings walked together, as
+   * `agledger-verify` verifies them, with the same exit codes.
+   */
+  private verifyReadLog(
+    files: ReadLogFile[],
+    flags: {
+      keys?: string; proof?: string; leaf?: string; 'cosign-key'?: string[]; 'require-cosignature': boolean;
+      'require-key-id'?: string; 'require-supplied-keys': boolean; 'agent-keys'?: string; 'federation-key'?: string[]; 'federation-key-history'?: string[];
+      'allow-after-retirement': boolean; 'expected-entry-count'?: string; 'anchor-doc'?: string[]; checkpoints?: string[]; 'compliance-record'?: string[]; 'as-of'?: string;
+    },
+    trustAnchors: string[],
+    distrustedKeys: string[],
+  ): void {
+    const usage = 'agledger verify <checkpoint.json> --keys <keys.json> [--proof <proof.json> [--leaf <entry.json>]], or agledger verify <org-reads.json>... <checkpoints.json>... --keys <keys.json>.';
+    const stray = [
+      flags['require-key-id'] !== undefined ? '--require-key-id' : null,
+      flags['require-supplied-keys'] ? '--require-supplied-keys' : null,
+      flags['agent-keys'] !== undefined ? '--agent-keys' : null,
+      flags['federation-key'] !== undefined ? '--federation-key' : null,
+      flags['federation-key-history'] !== undefined ? '--federation-key-history' : null,
+      flags['allow-after-retirement'] ? '--allow-after-retirement' : null,
+      flags['expected-entry-count'] !== undefined ? '--expected-entry-count' : null,
+      flags['anchor-doc'] !== undefined ? '--anchor-doc' : null,
+      flags.checkpoints !== undefined ? '--checkpoints' : null,
+      flags['compliance-record'] !== undefined ? '--compliance-record' : null,
+      flags['as-of'] !== undefined ? '--as-of' : null,
+    ].filter((f): f is string => f !== null);
+    if (stray.length > 0) {
+      this.failWith(
+        ErrorCode.INVALID_FIELD,
+        `${stray.join(', ')} ${stray.length === 1 ? 'does' : 'do'} not apply to the org-read log.`,
+        ExitCode.USAGE_ERROR,
+        'The org-read log takes --keys, --trust-anchor, --distrusted-key, --cosign-key, --require-cosignature, --proof and --leaf.',
+      );
+    }
+    const cosignerKeys = parseCosignKeys(flags['cosign-key'] ?? []);
+    if (!Array.isArray(cosignerKeys)) {
+      this.failWith(ErrorCode.INVALID_FIELD, `Invalid --cosign-key ${JSON.stringify(cosignerKeys.invalid)}.`, ExitCode.USAGE_ERROR, COSIGN_KEY_SHAPE);
+    }
+    const anyCheckpoint = files.some((f) => f.kind === 'org-read-checkpoint' || f.kind === 'org-read-checkpoints');
+    if (anyCheckpoint && flags.keys === undefined) {
+      this.failWith(
+        ErrorCode.MISSING_INPUT,
+        'A tree head of the org-read log carries no key of its own: pass --keys with the GET /v1/verification-keys document, and pin it with --trust-anchor.',
+        ExitCode.USAGE_ERROR,
+        'Save `agledger api GET /v1/verification-keys` to a file and pass it as --keys.',
+      );
+    }
+    const proofFile = files.find((f) => f.kind === 'org-read-proof');
+    if (proofFile !== undefined) {
+      this.failWith(
+        ErrorCode.INVALID_EXPORT,
+        `${proofFile.path} is an inclusion proof. Give the tree head it is for as the file and the proof with --proof.`,
+        ExitCode.USAGE_ERROR,
+        usage,
+      );
+    }
+    const single = files.length === 1 && files[0]?.kind === 'org-read-checkpoint' ? files[0] : null;
+    if ((flags.proof !== undefined || flags.leaf !== undefined) && single === null) {
+      this.failWith(ErrorCode.INVALID_FIELD, '--proof and --leaf go with one tree head as the file.', ExitCode.USAGE_ERROR, usage);
+    }
+    if (flags.leaf !== undefined && flags.proof === undefined) {
+      this.failWith(ErrorCode.MISSING_INPUT, '--leaf names the leaf an inclusion proof is walked from: give the proof with --proof.', ExitCode.USAGE_ERROR, usage);
+    }
+    const publicKeys = flags.keys === undefined
+      ? undefined
+      : this.readJsonSource(flags.keys, 'public keys', 'The --keys file is the GET /v1/verification-keys response, as served.') as VerifyOrgReadOptions['publicKeys'];
+    const options: VerifyOrgReadOptions = {
+      ...(publicKeys !== undefined ? { publicKeys } : {}),
+      ...(trustAnchors.length > 0 ? { trustAnchors, distrustedKeys } : {}),
+      ...(cosignerKeys.length > 0 ? { cosignerKeys } : {}),
+      ...(flags['require-cosignature'] ? { requireCosignature: true } : {}),
+    };
+    const word = (t: string): string => readLogWording(t, flagWording);
+    let kind: 'org-read-checkpoint' | 'org-read-proof' | 'org-read-log';
+    let result: ReadLogResult;
+    try {
+      if (single !== null && flags.proof !== undefined) {
+        const proof = this.readJsonSource(flags.proof, 'inclusion proof', usage);
+        if (orgReadDocumentKind(proof) !== 'org-read-proof') {
+          this.failWith(ErrorCode.INVALID_EXPORT, `--proof ${flags.proof} is not an inclusion proof (GET /v1/audit/org-reads/checkpoints/{id}/proof).`, ExitCode.USAGE_ERROR, usage);
+        }
+        const leaf = flags.leaf === undefined ? null : this.leafOf(this.readJsonSource(flags.leaf, 'leaf', usage), flags.leaf, (proof as OrgReadProofInput).leafIndex, usage);
+        kind = 'org-read-proof';
+        result = verifyOrgReadProof(proof as OrgReadProofInput, single.value as OrgReadCheckpointInput, leaf as Parameters<typeof verifyOrgReadProof>[2], options);
+      } else if (single !== null) {
+        kind = 'org-read-checkpoint';
+        result = verifyOrgReadCheckpoint(single.value as OrgReadCheckpointInput, options);
+      } else {
+        kind = 'org-read-log';
+        const entries = files.filter((f) => f.kind === 'org-read-entries' || f.kind === 'org-read-entry').map((f) => f.value);
+        const checkpoints = files.filter((f) => f.kind === 'org-read-checkpoints' || f.kind === 'org-read-checkpoint').map((f) => f.value);
+        result = verifyOrgReadLog(entries as Parameters<typeof verifyOrgReadLog>[0], checkpoints as Parameters<typeof verifyOrgReadLog>[1], options);
+      }
+    } catch (err) {
+      if (err instanceof TypeError) {
+        this.failWith(ErrorCode.INVALID_FIELD, word(err.message), ExitCode.USAGE_ERROR, usage);
+      }
+      throw err;
+    }
+    result = { ...readLogWithFlags(result, word), keyTrust: keyTrustWithFlags(result.keyTrust, flagWording) };
+    if (this.isJson) {
+      const { verdict, ...rest } = result;
+      this.output({ kind, verdict, ...rest });
+    } else if (!this.isQuiet) {
+      this.renderReadLog(kind, result);
+    }
+    this.exitForVerdict(result.verdict, trustAnchors.length > 0);
+  }
+
+  /** The leaf --leaf names: one row, or the row at the proof's index on a page of them. */
+  private leafOf(value: unknown, path: string, leafIndex: unknown, usage: string): unknown {
+    const kind = orgReadDocumentKind(value);
+    if (kind === 'org-read-entry') return value;
+    if (kind === 'org-read-entries') {
+      const rows: unknown[] = Array.isArray(value) ? (value as unknown[]) : (value as { data: unknown[] }).data;
+      const row = rows.find((r) => ((r as { leafIndex?: unknown }).leafIndex ?? (r as { leaf_index?: unknown }).leaf_index) === leafIndex);
+      if (row !== undefined) return row;
+      this.failWith(ErrorCode.INVALID_EXPORT, `--leaf ${path} is a page of GET /v1/audit/org-reads with no row at leaf index ${String(leafIndex)}, the index the proof is for.`, ExitCode.USAGE_ERROR, usage);
+    }
+    this.failWith(ErrorCode.INVALID_EXPORT, `--leaf ${path} is not a row of GET /v1/audit/org-reads (nor a dump's org_admin_reads row), nor a page of them.`, ExitCode.USAGE_ERROR, usage);
+  }
+
+  /** The human output of a read-log run, in the words `agledger-verify` uses. */
+  private renderReadLog(kind: 'org-read-checkpoint' | 'org-read-proof' | 'org-read-log', result: ReadLogResult): void {
+    const out = process.stdout;
+    const trust = result.keyTrust;
+    const verdict = result.verdict;
+    const pinNotMet = verdict === 'unanchored' && !result.valid;
+    const icon = verdict === 'failed' ? 'FAIL' : verdict === 'unverifiable' ? 'COULD NOT VERIFY' : verdict === 'trusted' ? 'PASS' : pinNotMet ? 'NOT ANCHORED' : 'VERIFIED, NOT ANCHORED';
+    const what = kind === 'org-read-checkpoint' ? 'Org-read tree head' : kind === 'org-read-proof' ? 'Org-read inclusion proof' : 'Org-read log';
+    out.write(`${icon}  ${what}\n`);
+    const mark = consequenceMark(verdict, trust, result.valid, result.uncomputable);
+    if (verdict === 'unverifiable') {
+      out.write(`       ${unverifiableDetail(result.uncomputable)}\n`);
+    } else if (pinNotMet) {
+      out.write("       The --trust-anchor you gave reaches no key that signed here. Without the pin, nothing fails. NOT a trusted verdict. Check that the pin is this Server's vault key.\n");
+    } else if (verdict === 'unanchored') {
+      out.write('       Nothing failed, but this is NOT a trusted verdict: no --trust-anchor was given, so the signing key was taken from --keys, which the Server serves. Re-run with --trust-anchor sha256:<hex>.\n');
+    }
+    const lines = kind === 'org-read-log'
+      ? logLines(result as Parameters<typeof logLines>[0])
+      : [...treeHeadLines((result as { checkpoint: Parameters<typeof treeHeadLines>[0] }).checkpoint), ...(kind === 'org-read-proof' ? proofLines(result as Parameters<typeof proofLines>[0]) : [])];
+    for (const line of lines) out.write(`       ${line}\n`);
+    if (trust.status === 'walked') {
+      out.write(`       Keys: ${trust.anchoredKeyIds.length} anchored to --trust-anchor ${trust.anchors.join(', ')}${trust.unanchoredKeyIds.length > 0 ? `; not anchored: ${trust.unanchoredKeyIds.join(', ')}` : ''}.\n`);
+    } else if (trust.status === 'no_anchor') {
+      out.write('       Keys: not anchored (no --trust-anchor given), checked against keys nobody pinned.\n');
+    } else {
+      out.write(`       Keys: walked from --trust-anchor ${trust.anchors.join(', ')}; no signature verified under an anchored key.\n`);
+    }
+    for (const f of trust.findings) out.write(`       Key finding: ${f.code}${f.keyId ? ` (${f.keyId})` : ''}: ${f.detail}${mark ? ` (${mark})` : ''}\n`);
+    if (result.brokenAt !== undefined) {
+      out.write(`       Broken at: ${result.brokenAt.code}${mark && result.brokenAt.code !== 'CHAIN_UNSUPPORTED_ALGORITHM' ? ` (${mark})` : ''}\n`);
+      out.write(`       Detail: ${result.brokenAt.detail}\n`);
+    }
+    if (verdict === 'failed' && result.uncomputable.count > 0) out.write(`       ${uncomputableNote(result.uncomputable)}\n`);
+    const rest = result.findings.filter((f) => f.detail !== result.brokenAt?.detail);
+    for (const f of rest) out.write(`       Finding: ${f.code}: ${f.detail}\n`);
   }
 
   /** A flag's file input as read, or the usage error that says why it cannot be. */
