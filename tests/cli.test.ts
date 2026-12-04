@@ -2752,3 +2752,33 @@ describe('verify command: a Server that moved from Ed25519 to ES384, on a host t
     }
   });
 });
+
+describe('verify command: a Node.js older than the floor', () => {
+  const VECTORS = resolve(import.meta.dirname, 'fixtures/server-3.0.0/export');
+  const OLDER = { NODE_OPTIONS: `--import=${resolve(import.meta.dirname, 'helpers/node-24-5.mjs')}` };
+
+  it('declares the floor in package.json', () => {
+    const pkg = JSON.parse(readFileSync(resolve(import.meta.dirname, '../package.json'), 'utf-8'));
+    expect(pkg.engines.node).toBe('>=24.6.0');
+  });
+
+  it('reaches no verdict, on a genuine and an altered export alike, and says why first', () => {
+    for (const file of ['valid.json', 'hash-mismatch.json']) {
+      for (const flags of ['', ' --json']) {
+        const result = run(`verify ${VECTORS}/${file}${flags}`, OLDER);
+        expect(result.exitCode).toBe(2);
+        expect(result.stdout).toBe('');
+        const error = JSON.parse(result.stderr);
+        expect(error.code).toBe('RUNTIME_BELOW_FLOOR');
+        expect(error.message).toMatch(/^NO VERDICT: This Node\.js runtime \(v24\.5\.0\) does not compute ML-DSA/);
+        expect(error.message).toContain('Node.js 24.6.0 or later');
+        expect(error.message).toContain('Nothing was checked.');
+      }
+    }
+  });
+
+  it('leaves every other command working there', () => {
+    expect(run('--version', OLDER).exitCode).toBe(0);
+    expect(run('verify --help', OLDER).exitCode).toBe(0);
+  });
+});

@@ -59,6 +59,8 @@ export const ErrorCode = {
   INVALID_JSON_INPUT: 'INVALID_JSON_INPUT',
   /** Valid JSON that is not the document the command takes: `agledger verify` given a page of a cross-record export, or no audit export at all. */
   INVALID_EXPORT: 'INVALID_EXPORT',
+  /** `agledger verify` on a Node.js older than the floor: nothing was checked. */
+  RUNTIME_BELOW_FLOOR: 'RUNTIME_BELOW_FLOOR',
   INVALID_PATH: 'INVALID_PATH',
   INVALID_METHOD: 'INVALID_METHOD',
   INVALID_FIELD: 'INVALID_FIELD',

@@ -407,7 +407,7 @@ Agent keys (`agl_agt_*`) and admin keys (`agl_adm_*`) are both accepted; the API
 
 ## Requirements
 
-- Node.js >= 24.0.0
+- Node.js >= 24.6.0, the first release that computes ML-DSA, the Server's default signing algorithm. On an older Node.js `agledger verify` reaches no verdict (`RUNTIME_BELOW_FLOOR`, exit 2, nothing checked)
 - A running [AGLedger API](https://www.agledger.ai) instance
 
 ## License

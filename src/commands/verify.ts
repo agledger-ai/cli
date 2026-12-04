@@ -9,6 +9,8 @@ import {
   pinPredatesDetail,
   uncomputableNote,
   unverifiableDetail,
+  belowFloorNotice,
+  runtimeBelowFloor,
   verifyAuditExport,
   normalizeFederationKey,
   type AgentKeyEntry,
@@ -119,7 +121,7 @@ export default class Verify extends BaseCommand {
   static override exitCodes = [
     [0, 'verified, no failures (read the verdict: trusted with a --trust-anchor, unanchored without one)'],
     [1, 'verification FAILED: the chain or the key statements do not hold up. The only code that is evidence of tampering'],
-    [2, "no verdict: the file is missing, unreadable or not one record's audit export, or a flag is wrong"],
+    [2, "no verdict: the file is missing, unreadable or not one record's audit export, a flag is wrong, or this Node.js is older than 24.6.0 (RUNTIME_BELOW_FLOOR: nothing is checked)"],
     [EXIT_NOT_ANCHORED, 'NOT ANCHORED: a --trust-anchor was given and did not anchor the run (an export from another Server, or a pin from before the Server moved to ML-DSA)'],
     [EXIT_UNVERIFIABLE, 'COULD NOT VERIFY: the export was read, this host refused to compute some of its signatures under algorithms this verifier supports, and it would be valid if the checks this host refused had verified; nothing was refuted'],
   ] as const;
@@ -244,6 +246,19 @@ export default class Verify extends BaseCommand {
 
   async run(): Promise<void> {
     const { args, flags } = await this.parse(Verify);
+
+    // A Node.js older than the floor does not compute ML-DSA, so a verdict
+    // reached there on a current Server's export is not one to act on: say so
+    // before reading anything, and reach none.
+    const belowFloor = runtimeBelowFloor();
+    if (belowFloor !== null) {
+      this.failWith(
+        ErrorCode.RUNTIME_BELOW_FLOOR,
+        `NO VERDICT: ${belowFloorNotice(belowFloor)} Nothing was checked.`,
+        ExitCode.USAGE_ERROR,
+        `Run agledger verify on Node.js ${belowFloor.floor} or later. Every other agledger command works on this runtime.`,
+      );
+    }
 
     if (flags['distrusted-keys'] !== undefined) {
       this.failWith(

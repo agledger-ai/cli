@@ -54,6 +54,6 @@
   "homepage": "https://agledger.ai",
   "author": "AGLedger LLC",
   "engines": {
-    "node": ">=24.0.0"
+    "node": ">=24.6.0"
   }
 }
