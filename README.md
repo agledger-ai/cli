@@ -33,7 +33,7 @@ agledger discover
 agledger api GET /v1/schemas
 
 # Create a record (raw JSON body). Types are customer-registered; a fresh org
-# is seeded with `notarize-generic-v1` (and 3 other editable samples).
+# is seeded with `notarize-generic-v1` (and 4 other editable samples).
 # `criteria` is validated against the JSON Schema you registered for the type.
 agledger api POST /v1/records --data '{
   "type": "notarize-generic-v1",
