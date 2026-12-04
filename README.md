@@ -187,14 +187,19 @@ the signed key statements the export carries from it:
   only when the chain itself is intact; when the chain also breaks, `brokenAt`
   is the chain failure.
 - `COULD NOT VERIFY` exits 4: the export was read, and every failure is a
-  signature this host or this build could not compute
-  (`CHAIN_UNSUPPORTED_ALGORITHM`), such as an Ed25519 signature on a host
-  whose OpenSSL FIPS provider is active, an ML-DSA one on a Node.js build
-  without ML-DSA, or an algorithm this verifier does not implement. Nothing was
-  found wrong and nothing was verified, so it is neither evidence of tampering
-  nor a pass. The output says how many signature checks could not be computed,
-  under which algorithms, and what to do: verify the same export on a host
-  whose runtime computes the algorithm, or upgrade the verifier or Node.js.
+  signature under an algorithm this verifier supports and this host refused
+  to compute (`CHAIN_UNSUPPORTED_ALGORITHM`), such as an Ed25519 signature on
+  a host whose OpenSSL FIPS provider is active, or an ML-DSA one on a Node.js
+  build without ML-DSA. Nothing was found wrong and nothing was verified, so it
+  is neither evidence of tampering nor a pass. The output says how many
+  signature checks could not be computed, under which algorithms, and what to
+  do: verify the same export on a host whose runtime computes the algorithm.
+  The verdict is reserved for a refusal the verifier establishes on this host
+  by its own known-answer test, which nothing in the export can change, so on
+  a host that computes every algorithm the verifier supports no export reads
+  `COULD NOT VERIFY`. A key of a type the verifier cannot compute is asserted
+  by the export alone, and reads `FAIL`, exit 1, with the detail saying to
+  upgrade the verifier.
   `--json` carries `verdict: "unverifiable"`, `valid: false`, every failure in
   `entries`, and `uncomputable` (the count and the algorithms, each with its
   cause). Anything else failing beside them is `FAIL`, exit 1. With a

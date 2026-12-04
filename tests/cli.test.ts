@@ -2574,6 +2574,19 @@ describe('verify command: a host whose runtime cannot compute Ed25519', () => {
     expect(json.uncomputable.count).toBeGreaterThan(0);
   });
 
+  it('with a key of a type this verifier cannot compute among its keys, reads FAIL, exit 1', () => {
+    const exp = JSON.parse(readFileSync(EXPORT, 'utf8')) as { exportMetadata: { signingPublicKeys: Record<string, string> } };
+    exp.exportMetadata.signingPublicKeys['ab'.repeat(8)] = generateKeyPairSync('x25519').publicKey.export({ type: 'spki', format: 'der' }).toString('base64');
+    const file = tmpJson(exp);
+    const r = human(`verify ${file}`);
+    expect(r.status).toBe(1);
+    expect(r.stdout.startsWith('FAIL  Record:')).toBe(true);
+    expect(r.stdout).not.toContain('Nothing was found wrong');
+    const json = JSON.parse(run(`verify ${file} --json`, FIPS).stdout) as { verdict: string; uncomputable: { algorithms: unknown[] } };
+    expect(json.verdict).toBe('failed');
+    expect(json.uncomputable.algorithms).toEqual([{ algorithm: 'Ed25519', cause: 'host' }, { algorithm: null, cause: 'build' }]);
+  });
+
   it('with an entry altered beside them, reads FAIL, exit 1', () => {
     const exp = JSON.parse(readFileSync(EXPORT, 'utf8')) as { entries: Array<{ integrity: { payloadHash: string } }> };
     exp.entries[3]!.integrity.payloadHash = 'cc'.repeat(32);
@@ -2583,4 +2596,37 @@ describe('verify command: a host whose runtime cannot compute Ed25519', () => {
     expect(r.stdout.startsWith('FAIL  Record:')).toBe(true);
     expect(JSON.parse(run(`verify ${file} --json`, FIPS).stdout).verdict).toBe('failed');
   });
+});
+
+describe('verify command: an altered export whose key is swapped for one this verifier cannot compute', () => {
+  // On a host that computes every algorithm the verifier supports, no export
+  // reads COULD NOT VERIFY: a key type the verifier cannot compute is asserted
+  // by the export alone.
+  const VALID = join(import.meta.dirname, '..', 'testdata', 'conformance', 'export', 'valid.json');
+  for (const type of ['x25519', 'rsa'] as const) {
+    it(`reads FAIL, exit 1, with a ${type} key and no --trust-anchor`, () => {
+      const exp = JSON.parse(readFileSync(VALID, 'utf8')) as {
+        exportMetadata: Record<string, unknown>;
+        entries: Array<{ integrity: { coseSign1: string; payloadHash: string } }>;
+      };
+      const last = exp.entries.at(-1)!;
+      const raw = Buffer.from(last.integrity.coseSign1, 'base64');
+      raw[raw.length - 1] = raw.at(-1)! ^ 0x01;
+      last.integrity.coseSign1 = raw.toString('base64');
+      last.integrity.payloadHash = createHash('sha256').update(raw).digest('hex');
+      delete exp.exportMetadata.checkpointEvidence;
+      expect(run(`verify ${tmpJson(exp)}`).exitCode).toBe(1);
+      const spki = (type === 'rsa' ? generateKeyPairSync('rsa', { modulusLength: 2048 }) : generateKeyPairSync('x25519'))
+        .publicKey.export({ type: 'spki', format: 'der' }).toString('base64');
+      const keys = exp.exportMetadata.signingPublicKeys as Record<string, string>;
+      for (const kid of Object.keys(keys)) keys[kid] = spki;
+      if (typeof exp.exportMetadata.signingPublicKey === 'string') exp.exportMetadata.signingPublicKey = spki;
+      const r = run(`verify ${tmpJson(exp)} --json`);
+      expect(r.exitCode).toBe(1);
+      const json = JSON.parse(r.stdout) as { verdict: string; entries: Array<{ valid: boolean; code?: string }>; uncomputable: { algorithms: unknown[] } };
+      expect(json.entries.filter((e) => !e.valid).every((e) => e.code === 'CHAIN_UNSUPPORTED_ALGORITHM')).toBe(true);
+      expect(json.uncomputable.algorithms).toEqual([{ algorithm: null, cause: 'build' }]);
+      expect(json.verdict).toBe('failed');
+    });
+  }
 });
