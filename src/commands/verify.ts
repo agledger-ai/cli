@@ -80,7 +80,7 @@ export function resultWithFlags(result: VerifyExportResult): VerifyExportResult 
  */
 export default class Verify extends BaseCommand {
   static override description =
-    'Verify a record audit export offline (COSE_Sign1 envelope, RFC 9052; Ed25519 or ES256).';
+    'Verify a record audit export offline (COSE_Sign1 envelope, RFC 9052; ML-DSA, ES384, ES256 or Ed25519).';
 
   static override examples = [
     'agledger verify audit-export.json --trust-anchor sha256:<64 hex>',
@@ -140,7 +140,7 @@ export default class Verify extends BaseCommand {
     }),
     'agent-keys': Flags.string({
       description:
-        'Path to a JSON file holding Ed25519 public keys of agent certs: a JWK, a list of JWKs, ' +
+        'Path to a JSON file holding public keys of agent certs (ML-DSA-87, ML-DSA-65 or P-384; Ed25519 for a cert issued before Server 4.0.0): a JWK, a list of JWKs, ' +
         'or a {keys:[...]} JWK Set (an entry may wrap its key as {publicKeyJwk:{...}}). Each is the publicKeyJwk an agent sent at cert exchange ' +
         '(also the cnf.jwk claim in its certJws). An entry whose sealed agent signature names one ' +
         'of them by thumbprint has that signature re-verified offline, and fails ' +
@@ -302,7 +302,7 @@ export default class Verify extends BaseCommand {
           this.readJsonSource(
             flags['agent-keys'],
             'agent keys',
-            'The --agent-keys file must be an Ed25519 JWK, a list of them, or a {keys:[...]} JWK Set.',
+            'The --agent-keys file must be an agent cert key JWK, a list of them, or a {keys:[...]} JWK Set.',
           ),
         )
       : undefined;
@@ -379,7 +379,7 @@ export default class Verify extends BaseCommand {
           ExitCode.USAGE_ERROR,
           'The --keys file must be a {keyId: SPKI-DER-base64} map or a list of ' +
             '{keyId, publicKey, activatedAt?, retiredAt?} entries with RFC 3339 windows (the /v1/verification-keys body works as is); ' +
-            'the --agent-keys file must hold Ed25519 JWKs ({"kty":"OKP","crv":"Ed25519","x":"..."}); ' +
+            'the --agent-keys file must hold agent cert key JWKs ({"kty":"AKP","alg":"ML-DSA-87","pub":"..."}, {"kty":"EC","crv":"P-384","x":"...","y":"..."}, or for a cert issued before Server 4.0.0 {"kty":"OKP","crv":"Ed25519","x":"..."}); ' +
             'a --federation-key-history file must be the peer\'s served document, unaltered, and reach the --federation-key given for its hub.',
         );
       }

@@ -134,7 +134,7 @@ signed and tamper-evident, with an identifier no other system will match.
 ## Verifying an export offline
 
 `agledger verify` checks a Record's audit export with no network and no API
-key: the hash chain, every COSE_Sign1 envelope signature (Ed25519 or ES256),
+key: the hash chain, every COSE_Sign1 envelope signature (ML-DSA, ES384, ES256 or Ed25519),
 and the bindings between the signed bytes and the fields beside them.
 
 ```bash
@@ -250,7 +250,7 @@ agledger api GET /openapi.json          # Full API route catalog
 | `logout` | Remove the active profile, the one named by `--profile`, or all of them with `--all`; exits 2 `MISSING_INPUT` when there is no such profile to remove. Removing the active profile leaves none active (`activeProfile: null` in the output): pick another with `config use` |
 | `auth` | Check current login state and show the identity, including the OIDC cert (exit 0 when nothing is configured) |
 | `config` | `list` / `get` / `use <profile>` / `path` |
-| `verify` | Offline audit export verification (COSE_Sign1, RFC 9052; Ed25519 or ES256; no network). `--trust-anchor sha256:<digest>` anchors the keys to one you pinned; see [Verifying an export offline](#verifying-an-export-offline) |
+| `verify` | Offline audit export verification (COSE_Sign1, RFC 9052; ML-DSA, ES384, ES256 or Ed25519; no network). `--trust-anchor sha256:<digest>` anchors the keys to one you pinned; see [Verifying an export offline](#verifying-an-export-offline) |
 | `docs` | Fetch the API's agent-oriented narrative (`llms.txt` / `--full`) |
 | `list-commands` | Inventory (this list) |
 | `help-json` | Per-command schema |
