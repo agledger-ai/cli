@@ -2596,14 +2596,16 @@ describe('verify command: a host whose runtime cannot compute Ed25519', () => {
   const SUCCESSOR = join(import.meta.dirname, 'fixtures', 'es384-successor', 'ed25519-history.json');
   const PINS = (JSON.parse(readFileSync(join(import.meta.dirname, 'fixtures', 'es384-successor', 'pins.json'), 'utf8')) as Record<string, { ed25519: string; es384: string }>)['ed25519-history.json']!;
 
-  it('a Server that moved to ES384 reads COULD NOT VERIFY, exit 4, with no pin, both pins or the Ed25519 pin alone, and FAIL, exit 1, under the ES384 pin alone', () => {
-    for (const anchors of [[], [PINS.ed25519, PINS.es384], [PINS.ed25519]]) {
+  it('a Server that moved to ES384 reads COULD NOT VERIFY, exit 4, under each pin and with none', () => {
+    for (const anchors of [[], [PINS.ed25519, PINS.es384], [PINS.ed25519], [PINS.es384]]) {
       expect(run(`verify ${SUCCESSOR} ${anchors.map((a) => `--trust-anchor ${a}`).join(' ')} --json`, FIPS).exitCode).toBe(4);
     }
-    // Under a pin this host computes, a key is trusted only through signatures
-    // this host computed; the Ed25519 key is reached only through the Ed25519
-    // half of the succession.
-    expect(run(`verify ${SUCCESSOR} --trust-anchor ${PINS.es384} --json`, FIPS).exitCode).toBe(1);
+    // Under the ES384 pin a key is trusted only through signatures this host
+    // computed: the ES384 key's own half of the succession reaches the
+    // Ed25519 key, and only data signatures are assumed.
+    const es384 = human(`verify ${SUCCESSOR} --trust-anchor ${PINS.es384}`);
+    expect(es384.status).toBe(4);
+    expect(es384.stdout).toContain('only signatures over data were left unchecked');
     const both = JSON.parse(run(`verify ${SUCCESSOR} --trust-anchor ${PINS.ed25519} --trust-anchor ${PINS.es384} --json`, FIPS).stdout) as { uncomputable: { assumed: string } };
     expect(both.uncomputable.assumed).toBe('data');
     const r = human(`verify ${SUCCESSOR} --trust-anchor ${PINS.ed25519}`);
@@ -2616,6 +2618,15 @@ describe('verify command: a host whose runtime cannot compute Ed25519', () => {
     expect(r.stdout).not.toMatch(/FAIL|Nothing was found wrong|with them verified, nothing fails|not evidence of tampering/);
     const json = JSON.parse(run(`verify ${SUCCESSOR} --trust-anchor ${PINS.ed25519} --json`, FIPS).stdout) as { uncomputable: unknown };
     expect(json.uncomputable).toMatchObject({ assumed: 'data-and-key-statements', anchorAlgorithms: ['Ed25519'] });
+  });
+
+  it('a history with two Ed25519 keys before ES384 reads FAIL, exit 1, under the ES384 pin, naming the first key', () => {
+    const dir = join(import.meta.dirname, 'fixtures', 'es384-two-ed25519-keys');
+    const two = JSON.parse(readFileSync(join(dir, 'pins.json'), 'utf8')) as { es384: string; ed1: string };
+    const r = human(`verify ${join(dir, 'export.json')} --trust-anchor ${two.es384}`);
+    expect(r.status).toBe(1);
+    expect(r.stdout).toContain('Broken at position 0: KEY_STATEMENT_INVALID');
+    expect(r.stdout).toContain(`its admission is a succession signed by ${two.ed1}`);
   });
 
   // A record a Server signed under ES384, and what database access alone

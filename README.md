@@ -194,7 +194,10 @@ the signed key statements the export carries from it:
   verified. Nothing was verified, and it is not a pass. Under a
   `--trust-anchor` this host computes, a key is trusted only through
   signatures this host computed: only refused signatures over data are
-  assumed (`uncomputable.assumed` is `"data"`), so an export re-signed under
+  assumed (`uncomputable.assumed` is `"data"`), and a succession with one
+  refused half carries only the edge whose own half this host computed. So
+  the Ed25519 history of a Server that moved to ES384 reads `COULD NOT
+  VERIFY` under the ES384 pin, while an export re-signed under
   another key with a forged succession whose Ed25519 half this host cannot
   check reads `FAIL`, exit 1. With no such pin (none, or only one of an
   algorithm this host refused, such as the Ed25519 pin of a Server that moved
