@@ -19,6 +19,7 @@ import { createHash, createPublicKey, generateKeyPairSync, verify as verifySigna
 import { writeFileSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { algorithmByName, runtimeCanCompute } from '@agledger/verify-core';
 import { resolve } from 'node:path';
 import { evidenceBodiesLine, flagWording, historySealLines, peerMessagesLine } from '../src/commands/verify.js';
 
@@ -807,7 +808,8 @@ describe('error output format', () => {
 // verify: offline audit-export verification (no network, no API key required)
 // ---------------------------------------------------------------------------
 describe('verify command', () => {
-  const VECTORS = resolve(import.meta.dirname, '../testdata/conformance/export');
+  // Server 3.0.0 exports, frozen: these tests pin its Ed25519 vault key and rebuild exports from it.
+  const VECTORS = resolve(import.meta.dirname, 'fixtures/server-3.0.0/export');
 
   it('exits 0 on a valid export', () => {
     const result = run(`verify ${VECTORS}/valid.json --json`);
@@ -1078,22 +1080,34 @@ describe('verify command', () => {
     );
   });
 
-  it('--federation-key-history is trusted from the --federation-key for its hub, and refused without one or when altered', () => {
+  it('--federation-key-history is trusted from the --federation-key for its hub, refused without one, and refused when no statement left admits the key', () => {
     const HISTORY = resolve(import.meta.dirname, '../testdata/federation-key-history/succession.json');
-    const doc = JSON.parse(readFileSync(HISTORY, 'utf8')) as { hubId: string; statements: Array<{ payload: string }> };
+    const doc = JSON.parse(readFileSync(HISTORY, 'utf8')) as { hubId: string; statements: Array<{ payload: string; subjectSignature: string }> };
     const newest = (JSON.parse(doc.statements[2]!.payload) as { subject: { publicKey: string } }).subject.publicKey;
+    const oldest = (JSON.parse(doc.statements[0]!.payload) as { subject: { publicKey: string } }).subject.publicKey;
     const ok = run(`verify ${VECTORS}/valid.json --federation-key ${doc.hubId}=${newest} --federation-key-history ${HISTORY} --json`);
     expect(ok.exitCode).toBe(0);
     const alone = run(`verify ${VECTORS}/valid.json --federation-key-history ${HISTORY} --json`);
     expect(alone.exitCode).toBe(2);
     expect(parseJson(alone).message).toContain('no --federation-key names that hub');
     const dir = mkdtempSync(join(tmpdir(), 'fedhist-'));
-    const altered = structuredClone(doc);
-    altered.statements[1]!.payload = altered.statements[1]!.payload.replace('04:22:03', '04:21:03');
-    writeFileSync(join(dir, 'h.json'), JSON.stringify(altered));
-    const bad = run(`verify ${VECTORS}/valid.json --federation-key ${doc.hubId}=${newest} --federation-key-history ${join(dir, 'h.json')} --json`);
+    // Spoil the subject's signature on each statement named: a statement that does not verify takes no part.
+    const spoiled = (name: string, statements: number[]): string => {
+      const altered = structuredClone(doc);
+      for (const i of statements) {
+        const sig = altered.statements[i]!.subjectSignature;
+        altered.statements[i]!.subjectSignature = (sig[0] === '0' ? '1' : '0') + sig.slice(1);
+      }
+      writeFileSync(join(dir, name), JSON.stringify(altered));
+      return join(dir, name);
+    };
+    // The succession to the newest key still verifies, so a pin on it is admitted.
+    const one = run(`verify ${VECTORS}/valid.json --federation-key ${doc.hubId}=${newest} --federation-key-history ${spoiled('one.json', [1])} --json`);
+    expect(one.exitCode).toBe(0);
+    // The oldest key rests only on its genesis and the succession it hands over in.
+    const bad = run(`verify ${VECTORS}/valid.json --federation-key ${doc.hubId}=${oldest} --federation-key-history ${spoiled('both.json', [0, 1])} --json`);
     expect(bad.exitCode).toBe(2);
-    expect(parseJson(bad).message).toMatch(/--federation-key-history\.statements\[1\].*does not hold/);
+    expect(parseJson(bad).message).toMatch(/--federation-key-history: no key pinned for hub .* is a key the history given for it admits.*2 statement\(s\) do not verify and take no part/);
     rmSync(dir, { recursive: true, force: true });
   });
 
@@ -1362,7 +1376,15 @@ describe('verify command', () => {
 // staying green behind the handful of hand-picked vectors above.
 // ---------------------------------------------------------------------------
 describe('verify command: conformance corpus (manifest-export.json)', () => {
+  // The rules are the corpus's own SPEC.md ("What a runner does"): a vector is
+  // skipped only when this host cannot compute an algorithm its
+  // requiresAlgorithms names; a fail's first failure carries failureCode (at
+  // brokenAt when given); expectVerdict, when present, is the verdict, and
+  // absent, a pass given trustAnchors reads trusted; and
+  // expectSignatureCoverage, when present, equals the reported counts.
   const CONFORMANCE = resolve(import.meta.dirname, '../testdata/conformance');
+  /** Server 3.0.0 output, frozen: the pinned-on-anchoredFrom replay below holds a property of that corpus. */
+  const SERVER_3 = resolve(import.meta.dirname, 'fixtures/server-3.0.0');
   interface ManifestVector {
     file: string;
     kind: string;
@@ -1380,48 +1402,74 @@ describe('verify command: conformance corpus (manifest-export.json)', () => {
        * vector that was never actually exercised.
        */
       agentKeysFile?: string;
+      /** `sha256:<hex>` pins, each given as a --trust-anchor. */
+      trustAnchors?: string[];
     };
+    expectSignatureCoverage?: { signed: number; unsigned: number; skipped: number };
+    /** The verdict to compare; absent, a pass given trustAnchors reads `trusted`. */
+    expectVerdict?: string;
+    /** Every signature algorithm the vector needs. */
+    requiresAlgorithms: string[];
   }
-  const manifest = JSON.parse(
-    readFileSync(join(CONFORMANCE, 'manifest-export.json'), 'utf-8'),
-  ) as { vectors: ManifestVector[] };
+  const loadManifest = (root: string) =>
+    (JSON.parse(readFileSync(join(root, 'manifest-export.json'), 'utf-8')) as { vectors: ManifestVector[] }).vectors;
+  const vectors = loadManifest(CONFORMANCE);
 
-  const flagsFor = (vector: ManifestVector): string => {
+  /** The algorithms a vector names that this host cannot compute: the one reason to skip it. */
+  const uncomputable = (vector: ManifestVector): string[] =>
+    vector.requiresAlgorithms.filter((name) => {
+      const algorithm = algorithmByName(name);
+      return algorithm === null || !runtimeCanCompute(algorithm);
+    });
+
+  const flagsFor = (vector: ManifestVector, root = CONFORMANCE): string => {
     let flags = vector.options?.keysFile
-      ? ` --keys ${join(CONFORMANCE, vector.options.keysFile)}`
+      ? ` --keys ${join(root, vector.options.keysFile)}`
       : '';
     if (vector.options?.requireKeyId) flags += ` --require-key-id ${vector.options.requireKeyId}`;
     if (vector.options?.agentKeysFile) {
-      flags += ` --agent-keys ${join(CONFORMANCE, vector.options.agentKeysFile)}`;
+      flags += ` --agent-keys ${join(root, vector.options.agentKeysFile)}`;
     }
     if (vector.options?.requireSuppliedKeys) flags += ' --require-supplied-keys';
+    for (const anchor of vector.options?.trustAnchors ?? []) flags += ` --trust-anchor ${anchor}`;
     return flags;
   };
   // An option flagsFor does not map runs the vector without it, and a renamed
   // key then passes or fails for the wrong reason.
-  it('maps every option the manifest uses', () => {
-    const mapped = new Set(['keysFile', 'requireKeyId', 'requireSuppliedKeys', 'agentKeysFile']);
-    const used = new Set(manifest.vectors.flatMap((v) => Object.keys(v.options ?? {})));
+  it('maps every option the manifest uses, and every vector names its algorithms', () => {
+    const mapped = new Set(['keysFile', 'requireKeyId', 'requireSuppliedKeys', 'agentKeysFile', 'trustAnchors']);
+    const used = new Set(vectors.flatMap((v) => Object.keys(v.options ?? {})));
     expect([...used].filter((k) => !mapped.has(k))).toEqual([]);
+    for (const v of vectors) expect(Array.isArray(v.requiresAlgorithms) && v.requiresAlgorithms.length > 0, v.file).toBe(true);
   });
   interface Parsed {
+    verdict: string;
     valid: boolean;
     brokenAt?: { code: string; position: number };
     keyTrust: { status: string };
+    signatureCoverage: { signed: number; unsigned: number; skipped: number };
   }
 
-  for (const vector of manifest.vectors) {
+  for (const vector of vectors) {
     const label =
       vector.expect === 'pass'
         ? `${vector.file} -> pass`
         : `${vector.file} -> fail (${vector.failureCode})`;
-    it(label, () => {
+    it.skipIf(uncomputable(vector).length > 0)(label, () => {
       const result = run(`verify ${join(CONFORMANCE, vector.file)}${flagsFor(vector)} --json`);
       const parsed = JSON.parse(result.stdout) as Parsed;
-      // The manifest pins no anchor, so the JSON must say no key was anchored.
-      expect(parsed.keyTrust.status).toBe('no_anchor');
+      const pinned = (vector.options?.trustAnchors ?? []).length > 0;
+      // Without a pin the JSON must say no key was anchored.
+      if (!pinned) expect(parsed.keyTrust.status).toBe('no_anchor');
+      if (vector.expectVerdict !== undefined) expect(parsed.verdict).toBe(vector.expectVerdict);
+      else if (vector.expect === 'pass' && pinned) expect(parsed.verdict).toBe('trusted');
+      if (vector.expectSignatureCoverage) {
+        const { signed, unsigned, skipped } = parsed.signatureCoverage;
+        expect({ signed, unsigned, skipped }).toEqual(vector.expectSignatureCoverage);
+      }
       if (vector.expect === 'pass') {
-        expect(result.exitCode).toBe(0);
+        // A pinned run that does not anchor exits 3, as agledger-verify does.
+        expect(result.exitCode).toBe(pinned && parsed.verdict !== 'trusted' ? 3 : 0);
         expect(parsed.valid).toBe(true);
         expect(parsed.brokenAt).toBeUndefined();
       } else {
@@ -1435,17 +1483,20 @@ describe('verify command: conformance corpus (manifest-export.json)', () => {
     });
   }
 
-  // Pinned on the key each export names, every verdict holds except the
-  // substituted key, which no signed statement admits.
+  // Server 3.0.0 exports are each signed by one key line, so pinned on the key
+  // each export names every verdict holds except the substituted key, which no
+  // signed statement admits. From Server 4.0.0 a walk pinned on an ML-DSA key
+  // alone does not reach the classical keys it succeeded, so the live corpus
+  // pins those vectors itself.
   const STRANGER = `sha256:${'ab'.repeat(32)}`;
-  for (const vector of manifest.vectors) {
+  for (const vector of loadManifest(SERVER_3)) {
     const substituted = vector.expect === 'pass' && vector.file === 'export/key-substitution.json';
-    it(`${vector.file} --trust-anchor -> ${substituted ? 'fail (CHAIN_SIGNING_KEY_UNANCHORED)' : vector.expect}`, () => {
-      const exp = JSON.parse(readFileSync(join(CONFORMANCE, vector.file), 'utf-8')) as {
+    it(`server-3.0.0 ${vector.file} --trust-anchor -> ${substituted ? 'fail (CHAIN_SIGNING_KEY_UNANCHORED)' : vector.expect}`, () => {
+      const exp = JSON.parse(readFileSync(join(SERVER_3, vector.file), 'utf-8')) as {
         exportMetadata: { anchoredFrom?: string | null };
       };
       const anchor = exp.exportMetadata.anchoredFrom ?? STRANGER;
-      const result = run(`verify ${join(CONFORMANCE, vector.file)}${flagsFor(vector)} --trust-anchor ${anchor} --json`);
+      const result = run(`verify ${join(SERVER_3, vector.file)}${flagsFor(vector, SERVER_3)} --trust-anchor ${anchor} --json`);
       const parsed = JSON.parse(result.stdout) as Parsed;
       const pass = vector.expect === 'pass' && !substituted;
       expect(result.exitCode).toBe(pass ? (parsed.keyTrust.status === 'walked' ? 0 : 3) : 1);
@@ -1453,9 +1504,7 @@ describe('verify command: conformance corpus (manifest-export.json)', () => {
       // Trusted only when a signature verified under an anchored key: a pass
       // over unsigned entries alone is unanchored however the walk went.
       if (pass) {
-        expect((parsed as Parsed & { verdict: string }).verdict).toBe(
-          parsed.keyTrust.status === 'walked' ? 'trusted' : 'unanchored',
-        );
+        expect(parsed.verdict).toBe(parsed.keyTrust.status === 'walked' ? 'trusted' : 'unanchored');
         if (vector.file === 'export/unsigned.json') expect(parsed.keyTrust.status).toBe('no_anchored_signature');
       }
       if (substituted) expect(parsed.brokenAt).toMatchObject({ code: 'CHAIN_SIGNING_KEY_UNANCHORED', position: 2 });
@@ -2174,7 +2223,8 @@ describe('agledger api: text responses', () => {
 });
 
 describe('verify command: the HTML audit export (?format=html)', () => {
-  const CONFORMANCE = resolve(import.meta.dirname, '../testdata/conformance');
+  // The pages embed Server 3.0.0 exports, so they are held against that frozen corpus.
+  const CONFORMANCE = resolve(import.meta.dirname, 'fixtures/server-3.0.0');
   const HTML = resolve(import.meta.dirname, 'fixtures/html-export');
   const keys = join(CONFORMANCE, 'export/keys-oob.json');
 
