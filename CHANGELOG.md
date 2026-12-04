@@ -17,6 +17,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Changed
 
+- **A key-history statement that does not verify takes no part.** `--federation-key-history` used to refuse a history holding any statement that does not verify. It now leaves that statement out, with the keys it alone links, and refuses the history only when it admits none of the keys given by `--federation-key` for that hub.
 - The OIDC cert key is now ECDSA P-384 (ES384): the proof of possession and `X-Agent-Signature` are its 96-byte `r||s` signature, and the public key sent at exchange and added to `AGLEDGER_AGENT_KEYS_FILE` is `{"kty":"EC","crv":"P-384","x","y"}`. A Server from 4.0.0 refuses the Ed25519 key earlier releases sent. A cached cert an earlier release wrote with an Ed25519 key is ignored and replaced by a new exchange on next use.
 
 ## [2.3.0] - 2026-12-03
