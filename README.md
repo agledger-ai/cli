@@ -247,8 +247,9 @@ export, such as a page of `GET /v1/audit-vault/export` or
 `GET /v1/audit-vault/schema-chain/export`, is `INVALID_EXPORT`, exit 2, with a
 message naming the export, as `agledger_verify` in the MCP server returns it. The flags,
 these refusals and their messages, the headline words and the exit codes are
-the same as `@agledger/verify`'s `agledger-verify`, and `--json` output carries
-its `verdict` (`trusted`, `unanchored`, `unverifiable` or `failed`).
+the same as `@agledger/verify`'s `agledger-verify` and the Python
+`agledger-verify`'s, and `--json` output carries their `verdict` (`trusted`,
+`unanchored`, `unverifiable` or `failed`).
 
 ## Agent-native DX
 
