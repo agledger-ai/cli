@@ -186,20 +186,26 @@ the signed key statements the export carries from it:
   Those are listed under `keyTrust.findings`, and are `brokenAt` at position 0
   only when the chain itself is intact; when the chain also breaks, `brokenAt`
   is the chain failure.
-- `COULD NOT VERIFY` exits 4: the export was read, and every failure is a
-  signature under an algorithm this verifier supports and this host refused
-  to compute (`CHAIN_UNSUPPORTED_ALGORITHM`), such as an Ed25519 signature on
-  a host whose OpenSSL FIPS provider is active, or an ML-DSA one on a Node.js
-  build without ML-DSA. Nothing was found wrong and nothing was verified, so it
-  is neither evidence of tampering nor a pass. The output says how many
-  signature checks could not be computed, under which algorithms, and what to
-  do: verify the same export on a host whose runtime computes the algorithm.
-  The verdict is reserved for a refusal the verifier establishes on this host
-  by its own known-answer test, which nothing in the export can change, so on
-  a host that computes every algorithm the verifier supports no export reads
-  `COULD NOT VERIFY`. A key of a type the verifier cannot compute is asserted
-  by the export alone, and reads `FAIL`, exit 1, with the detail saying to
-  upgrade the verifier.
+- `COULD NOT VERIFY` exits 4: the export was read, this host refused to
+  compute some of its signatures under an algorithm this verifier supports
+  (`CHAIN_UNSUPPORTED_ALGORITHM`), such as an Ed25519 signature on a host whose
+  OpenSSL FIPS provider is active, or an ML-DSA one on a Node.js build without
+  ML-DSA, and the export would be valid if the checks this host refused had
+  verified. Nothing was found wrong and nothing was verified, so it is neither
+  evidence of tampering nor a pass. The output says how many signature checks
+  could not be computed, under which algorithms, and what to do: verify the
+  same export on a host whose runtime computes the algorithm. Findings that
+  follow from those checks are listed and marked as such: with the Ed25519 pin
+  of a Server that moved to ES384, the key statements that key signed cannot be
+  checked, so the closures and entries past it read `KEY_CLOSURE_INVALID` or
+  `CHAIN_SIGNING_KEY_UNANCHORED`. The verdict is reserved for a refusal the
+  verifier establishes on this host by its own known-answer test, which nothing
+  in the export can change, so on a host that computes every algorithm the
+  verifier supports no export reads `COULD NOT VERIFY`. A check under a key of
+  a type the verifier cannot compute is asserted by the export alone, and
+  reads `FAIL`, exit 1, with the detail saying to upgrade the verifier. A
+  `FAIL` names as `Broken at` the first failure that is not a check this host
+  could not compute, and sums those up on their own line.
   `--json` carries `verdict: "unverifiable"`, `valid: false`, every failure in
   `entries`, and `uncomputable` (the count and the algorithms, each with its
   cause). Anything else failing beside them is `FAIL`, exit 1. With a

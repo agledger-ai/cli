@@ -7,6 +7,7 @@ import {
   parseDistrustedKeys,
   parseTrustAnchors,
   pinPredatesDetail,
+  uncomputableNote,
   unverifiableDetail,
   verifyAuditExport,
   normalizeFederationKey,
@@ -25,9 +26,9 @@ import { embeddedAuditExportJson, looksLikeHtml } from '../util/html-export.js';
 export const EXIT_NOT_ANCHORED = 3;
 
 /**
- * The export was read, and every failure is a signature under an algorithm
- * this verifier supports and this host refused to compute: no entry was
- * refuted and none was verified. The code `agledger-verify` gives.
+ * The export was read, and it would be valid had the signature checks this
+ * host refused, under algorithms this verifier supports, verified: no entry
+ * was refuted and none was verified. The code `agledger-verify` gives.
  */
 export const EXIT_UNVERIFIABLE = 4;
 
@@ -67,6 +68,9 @@ export function confirmBeforePinning(detail: string): string {
 
 /** What the report says beside a finding that follows from a pin older than the move to ML-DSA. */
 const FROM_STALE_PIN = 'follows from the old pin, as above; not evidence of tampering';
+
+/** What an unverifiable result says beside a finding that follows from the checks this host refused. */
+const FROM_REFUSED = 'follows from the checks this host could not compute, as above; not evidence of tampering';
 
 /** One prose string from a result, its option names given as this command's flags. */
 export function flagWording(text: string): string {
@@ -114,7 +118,7 @@ export default class Verify extends BaseCommand {
     [1, 'verification FAILED: the chain or the key statements do not hold up. The only code that is evidence of tampering'],
     [2, "no verdict: the file is missing, unreadable or not one record's audit export, or a flag is wrong"],
     [EXIT_NOT_ANCHORED, 'NOT ANCHORED: a --trust-anchor was given and did not anchor the run (an export from another Server, or a pin from before the Server moved to ML-DSA)'],
-    [EXIT_UNVERIFIABLE, 'COULD NOT VERIFY: the export was read, and this host refused to compute some of its signatures under algorithms this verifier supports; nothing was refuted'],
+    [EXIT_UNVERIFIABLE, 'COULD NOT VERIFY: the export was read, this host refused to compute some of its signatures under algorithms this verifier supports, and it would be valid if the checks this host refused had verified; nothing was refuted'],
   ] as const;
 
   static override examples = [
@@ -446,8 +450,9 @@ export default class Verify extends BaseCommand {
     // The exit codes of @agledger/verify: 1 only for a failed verdict, 3 when
     // a pin was given and not met (nothing fails without it, or nothing fails
     // with the keys an older classical pin handed over to pinned beside it),
-    // and 4 when every failure is a signature under an algorithm this verifier
-    // supports and this host refused (a key type it cannot compute is 1). This command makes no network call, so 3 here never means an
+    // and 4 when it would be valid had the checks this host refused, under
+    // algorithms this verifier supports, verified (a check under a key type it
+    // cannot compute is 1). This command makes no network call, so 3 here never means an
     // auth failure and 4 never means forbidden.
     if (result.verdict === 'failed') this.exit(ExitCode.GENERAL_ERROR);
     if (result.verdict === 'unverifiable') this.exit(EXIT_UNVERIFIABLE);
@@ -566,6 +571,10 @@ export default class Verify extends BaseCommand {
     // with the key it handed over to pinned as well nothing fails.
     const stalePin = pinNotMet && trust.successorPins.length > 0;
     const fromStalePin = stalePin ? ` (${FROM_STALE_PIN})` : '';
+    // On an unverifiable result, a finding that is not itself a check this
+    // host refused follows from one, and is marked so.
+    const marked = (code: string): string =>
+      stalePin ? fromStalePin : verdict === 'unverifiable' && code !== 'CHAIN_UNSUPPORTED_ALGORITHM' ? ` (${FROM_REFUSED})` : '';
     const icon = verdict === 'failed'
       ? 'FAIL'
       : verdict === 'unverifiable'
@@ -577,7 +586,7 @@ export default class Verify extends BaseCommand {
     );
 
     if (verdict === 'unverifiable') {
-      out.write(`       ${unverifiableDetail(result.uncomputable)} The first is shown below; the --json result lists each one as CHAIN_UNSUPPORTED_ALGORITHM.\n`);
+      out.write(`       ${unverifiableDetail(result.uncomputable)} The first failure is shown below, and any finding that is not CHAIN_UNSUPPORTED_ALGORITHM is marked as following from those checks; the --json result lists each one.\n`);
     } else if (stalePin) {
       out.write(`       ${pinPredatesDetail(trust.successorPins)} The findings below follow from the old pin alone and are listed as such.\n`);
     } else if (pinNotMet) {
@@ -629,7 +638,7 @@ export default class Verify extends BaseCommand {
       }
     }
     for (const f of trust.findings) {
-      out.write(`       Key finding: ${f.code}${f.keyId ? ` (${f.keyId})` : ''}: ${f.detail}${fromStalePin}\n`);
+      out.write(`       Key finding: ${f.code}${f.keyId ? ` (${f.keyId})` : ''}: ${f.detail}${marked(f.code)}\n`);
     }
     for (const n of trust.notes) {
       out.write(`       Key note: ${n.keyId ? `(${n.keyId}) ` : ''}${confirmBeforePinning(n.detail)}\n`);
@@ -697,17 +706,19 @@ export default class Verify extends BaseCommand {
     }
 
     if (result.brokenAt) {
-      out.write(`       Broken at position ${result.brokenAt.position}: ${result.brokenAt.code}${fromStalePin}\n`);
+      out.write(`       Broken at position ${result.brokenAt.position}: ${result.brokenAt.code}${marked(result.brokenAt.code)}\n`);
       if (result.brokenAt.detail) {
         out.write(`       Detail: ${result.brokenAt.detail}\n`);
       }
     }
+    // Beside the break named, the checks this host or build could not compute.
+    if (verdict === 'failed' && result.uncomputable.count > 0) out.write(`       ${uncomputableNote(result.uncomputable)}\n`);
 
     const failures = result.entries.filter((e) => !e.valid);
     if (failures.length > 1) {
       out.write(
         verdict === 'unverifiable'
-          ? `       ${failures.length} entries could not be checked on this host; none was refuted.\n`
+          ? `       ${failures.length} entries could not be checked on this host, or follow from those that could not; none was refuted.\n`
           : `       ${failures.length} entries failed verification${stalePin ? `, each of which ${FROM_STALE_PIN}` : ''}.\n`,
       );
     }

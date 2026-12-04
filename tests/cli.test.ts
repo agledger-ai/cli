@@ -2574,9 +2574,11 @@ describe('verify command: a host whose runtime cannot compute Ed25519', () => {
     expect(json.uncomputable.count).toBeGreaterThan(0);
   });
 
-  it('with a key of a type this verifier cannot compute among its keys, reads FAIL, exit 1', () => {
-    const exp = JSON.parse(readFileSync(EXPORT, 'utf8')) as { exportMetadata: { signingPublicKeys: Record<string, string> } };
-    exp.exportMetadata.signingPublicKeys['ab'.repeat(8)] = generateKeyPairSync('x25519').publicKey.export({ type: 'spki', format: 'der' }).toString('base64');
+  it('with entries checked under a key of a type this verifier cannot compute, reads FAIL, exit 1', () => {
+    const exp = JSON.parse(readFileSync(EXPORT, 'utf8')) as { exportMetadata: { signingPublicKeys: Record<string, string> }; entries: Array<{ integrity: { signingKeyId: string | null } }> };
+    const first = exp.entries[0]!.integrity.signingKeyId;
+    const other = exp.entries.find((e) => e.integrity.signingKeyId !== null && e.integrity.signingKeyId !== first)!.integrity.signingKeyId!;
+    exp.exportMetadata.signingPublicKeys[other] = generateKeyPairSync('x25519').publicKey.export({ type: 'spki', format: 'der' }).toString('base64');
     const file = tmpJson(exp);
     const r = human(`verify ${file}`);
     expect(r.status).toBe(1);
@@ -2584,7 +2586,38 @@ describe('verify command: a host whose runtime cannot compute Ed25519', () => {
     expect(r.stdout).not.toContain('Nothing was found wrong');
     const json = JSON.parse(run(`verify ${file} --json`, FIPS).stdout) as { verdict: string; uncomputable: { algorithms: unknown[] } };
     expect(json.verdict).toBe('failed');
-    expect(json.uncomputable.algorithms).toEqual([{ algorithm: 'Ed25519', cause: 'host' }, { algorithm: null, cause: 'build' }]);
+    expect(json.uncomputable.algorithms).toEqual(expect.arrayContaining([{ algorithm: 'Ed25519', cause: 'host' }, { algorithm: null, cause: 'build' }]));
+  });
+
+  // A Server that moved from Ed25519 to ES384: its Ed25519 history, with the
+  // closure the ES384 key signed for the Ed25519 key. pins.json names its keys.
+  const SUCCESSOR = join(import.meta.dirname, 'fixtures', 'es384-successor', 'ed25519-history.json');
+  const PINS = (JSON.parse(readFileSync(join(import.meta.dirname, 'fixtures', 'es384-successor', 'pins.json'), 'utf8')) as Record<string, { ed25519: string; es384: string }>)['ed25519-history.json']!;
+
+  it('a Server that moved to ES384 reads COULD NOT VERIFY, exit 4, under each pin, the Ed25519 pin alone included', () => {
+    for (const anchors of [[], [PINS.es384], [PINS.ed25519, PINS.es384]]) {
+      expect(run(`verify ${SUCCESSOR} ${anchors.map((a) => `--trust-anchor ${a}`).join(' ')} --json`, FIPS).exitCode).toBe(4);
+    }
+    const r = human(`verify ${SUCCESSOR} --trust-anchor ${PINS.ed25519}`);
+    expect(r.status).toBe(4);
+    expect(r.stdout.startsWith('COULD NOT VERIFY  Record:')).toBe(true);
+    expect(r.stdout).toContain('The other findings listed (KEY_CLOSURE_INVALID) follow from those checks');
+    expect(r.stdout).toMatch(/Key finding: KEY_CLOSURE_INVALID \([0-9a-f]+\): .* \(follows from the checks this host could not compute, as above; not evidence of tampering\)/);
+    expect(r.stdout).not.toContain('FAIL');
+  });
+
+  it('an altered entry under the ES384 pin reads FAIL, exit 1, Broken at that entry, with the uncomputed checks summed up', () => {
+    const exp = JSON.parse(readFileSync(SUCCESSOR, 'utf8')) as { entries: Array<{ chainPosition: number; integrity: { payloadHash: string } }> };
+    exp.entries[2]!.integrity.payloadHash = 'cc'.repeat(32);
+    const file = tmpJson(exp);
+    const r = human(`verify ${file} --trust-anchor ${PINS.es384}`);
+    expect(r.status).toBe(1);
+    expect(r.stdout.startsWith('FAIL  Record:')).toBe(true);
+    expect(r.stdout).toContain(`Broken at position ${exp.entries[2]!.chainPosition}: CHAIN_HASH_MISMATCH`);
+    expect(r.stdout).toMatch(/Beside that, \d+ signature checks under Ed25519 could not be computed on this host/);
+    expect(r.stdout).not.toContain('Nothing was found wrong');
+    const json = JSON.parse(run(`verify ${file} --trust-anchor ${PINS.es384} --json`, FIPS).stdout) as { verdict: string; brokenAt: { code: string } };
+    expect(json).toMatchObject({ verdict: 'failed', brokenAt: { code: 'CHAIN_HASH_MISMATCH' } });
   });
 
   it('with an entry altered beside them, reads FAIL, exit 1', () => {
@@ -2629,4 +2662,18 @@ describe('verify command: an altered export whose key is swapped for one this ve
       expect(json.verdict).toBe('failed');
     });
   }
+});
+
+describe('verify command: a Server that moved from Ed25519 to ES384, on a host that computes both', () => {
+  const DIR = join(import.meta.dirname, 'fixtures', 'es384-successor');
+  const PINS = JSON.parse(readFileSync(join(DIR, 'pins.json'), 'utf8')) as Record<string, { ed25519: string; es384: string }>;
+  it('reads PASS, exit 0, under each pin', () => {
+    for (const [name, pins] of Object.entries(PINS)) {
+      for (const anchors of [[pins.ed25519], [pins.es384], [pins.ed25519, pins.es384]]) {
+        const r = run(`verify ${join(DIR, name)} ${anchors.map((a) => `--trust-anchor ${a}`).join(' ')} --json`);
+        expect(r.exitCode).toBe(0);
+        expect((JSON.parse(r.stdout) as { verdict: string }).verdict).toBe('trusted');
+      }
+    }
+  });
 });
