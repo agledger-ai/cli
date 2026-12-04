@@ -191,14 +191,23 @@ the signed key statements the export carries from it:
   (`CHAIN_UNSUPPORTED_ALGORITHM`), such as an Ed25519 signature on a host whose
   OpenSSL FIPS provider is active, or an ML-DSA one on a Node.js build without
   ML-DSA, and the export would be valid if the checks this host refused had
-  verified. Nothing was found wrong and nothing was verified, so it is neither
-  evidence of tampering nor a pass. The output says how many signature checks
-  could not be computed, under which algorithms, and what to do: verify the
-  same export on a host whose runtime computes the algorithm. Findings that
-  follow from those checks are listed and marked as such: with the Ed25519 pin
-  of a Server that moved to ES384, the key statements that key signed cannot be
-  checked, so the closures and entries past it read `KEY_CLOSURE_INVALID` or
-  `CHAIN_SIGNING_KEY_UNANCHORED`. The verdict is reserved for a refusal the
+  verified. Nothing was verified, and it is not a pass. Under a
+  `--trust-anchor` this host computes, a key is trusted only through
+  signatures this host computed: only refused signatures over data are
+  assumed (`uncomputable.assumed` is `"data"`), so an export re-signed under
+  another key with a forged succession whose Ed25519 half this host cannot
+  check reads `FAIL`, exit 1. With no such pin (none, or only one of an
+  algorithm this host refused, such as the Ed25519 pin of a Server that moved
+  to ES384) the key statements this host could not check are assumed too
+  (`"data-and-key-statements"`): the output names the pin given and its
+  algorithm, or that none was given, marks the other findings
+  (`KEY_CLOSURE_INVALID`, `CHAIN_SIGNING_KEY_UNANCHORED`) as resting on key
+  statements this host could not check, and names the two ways out: pin the
+  Server's current key of an algorithm this host computes (confirm it with
+  the Server's operator), or verify the same export on a host whose runtime
+  computes the algorithm. Checks that need no computation read the same on
+  every host: a signature of the wrong length is `CHAIN_SIGNATURE_INVALID`.
+  The verdict is reserved for a refusal the
   verifier establishes on this host by its own known-answer test, which nothing
   in the export can change, so on a host that computes every algorithm the
   verifier supports no export reads `COULD NOT VERIFY`. A check under a key of

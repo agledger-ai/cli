@@ -2555,14 +2555,16 @@ describe('verify command: a host whose runtime cannot compute Ed25519', () => {
     }
   };
 
-  it('reads COULD NOT VERIFY, exit 4, saying nothing was found wrong and nothing was verified', () => {
+  it('reads COULD NOT VERIFY, exit 4, unpinned, saying nothing was verified and naming the two ways out', () => {
     const r = human(`verify ${EXPORT}`);
     expect(r.status).toBe(4);
     expect(r.stdout.startsWith('COULD NOT VERIFY  Record:')).toBe(true);
     expect(r.stdout).not.toContain('FAIL');
     expect(r.stdout).toContain('signature checks under Ed25519 could not be computed on this host.');
-    expect(r.stdout).toContain('Nothing was found wrong and nothing was verified');
-    expect(r.stdout).toContain('Re-run the verification on a host whose runtime computes Ed25519');
+    expect(r.stdout).toContain('No trust anchor this host can use was given');
+    expect(r.stdout).toContain('Nothing was verified: the record is neither verified nor refuted, and this is not a pass.');
+    expect(r.stdout).toContain("pin the Server's current key of an algorithm this host computes (confirm it with the Server's operator), or re-run the verification on a host whose runtime computes Ed25519");
+    expect(r.stdout).not.toMatch(/Nothing was found wrong|with them verified, nothing fails|not evidence of tampering/);
     expect(r.stdout).toContain('Broken at position 1: CHAIN_UNSUPPORTED_ALGORITHM');
   });
 
@@ -2594,16 +2596,78 @@ describe('verify command: a host whose runtime cannot compute Ed25519', () => {
   const SUCCESSOR = join(import.meta.dirname, 'fixtures', 'es384-successor', 'ed25519-history.json');
   const PINS = (JSON.parse(readFileSync(join(import.meta.dirname, 'fixtures', 'es384-successor', 'pins.json'), 'utf8')) as Record<string, { ed25519: string; es384: string }>)['ed25519-history.json']!;
 
-  it('a Server that moved to ES384 reads COULD NOT VERIFY, exit 4, under each pin, the Ed25519 pin alone included', () => {
-    for (const anchors of [[], [PINS.es384], [PINS.ed25519, PINS.es384]]) {
+  it('a Server that moved to ES384 reads COULD NOT VERIFY, exit 4, with no pin, both pins or the Ed25519 pin alone, and FAIL, exit 1, under the ES384 pin alone', () => {
+    for (const anchors of [[], [PINS.ed25519, PINS.es384], [PINS.ed25519]]) {
       expect(run(`verify ${SUCCESSOR} ${anchors.map((a) => `--trust-anchor ${a}`).join(' ')} --json`, FIPS).exitCode).toBe(4);
     }
+    // Under a pin this host computes, a key is trusted only through signatures
+    // this host computed; the Ed25519 key is reached only through the Ed25519
+    // half of the succession.
+    expect(run(`verify ${SUCCESSOR} --trust-anchor ${PINS.es384} --json`, FIPS).exitCode).toBe(1);
+    const both = JSON.parse(run(`verify ${SUCCESSOR} --trust-anchor ${PINS.ed25519} --trust-anchor ${PINS.es384} --json`, FIPS).stdout) as { uncomputable: { assumed: string } };
+    expect(both.uncomputable.assumed).toBe('data');
     const r = human(`verify ${SUCCESSOR} --trust-anchor ${PINS.ed25519}`);
     expect(r.status).toBe(4);
     expect(r.stdout.startsWith('COULD NOT VERIFY  Record:')).toBe(true);
-    expect(r.stdout).toContain('The other findings listed (KEY_CLOSURE_INVALID) follow from those checks');
-    expect(r.stdout).toMatch(/Key finding: KEY_CLOSURE_INVALID \([0-9a-f]+\): .* \(follows from the checks this host could not compute, as above; not evidence of tampering\)/);
-    expect(r.stdout).not.toContain('FAIL');
+    expect(r.stdout).toContain('The trust anchor given is an Ed25519 key, which this host cannot use');
+    expect(r.stdout).toContain('The other findings listed (KEY_CLOSURE_INVALID) rest on key statements this host could not check');
+    expect(r.stdout).toContain("pin the Server's current key of an algorithm this host computes (confirm it with the Server's operator), or re-run the verification on a host whose runtime computes Ed25519");
+    expect(r.stdout).toMatch(/Key finding: KEY_CLOSURE_INVALID \([0-9a-f]+\): .* \(rests on key statements this host could not check, as above\)/);
+    expect(r.stdout).not.toMatch(/FAIL|Nothing was found wrong|with them verified, nothing fails|not evidence of tampering/);
+    const json = JSON.parse(run(`verify ${SUCCESSOR} --trust-anchor ${PINS.ed25519} --json`, FIPS).stdout) as { uncomputable: unknown };
+    expect(json.uncomputable).toMatchObject({ assumed: 'data-and-key-statements', anchorAlgorithms: ['Ed25519'] });
+  });
+
+  // A record a Server signed under ES384, and what database access alone
+  // makes of it: entries re-signed under an attacker's ES384 key, most with a
+  // forged succession whose Ed25519 endorsement is 64 random bytes.
+  const FORGED = join(import.meta.dirname, 'fixtures', 'es384-forgeries');
+  const FORGED_PINS = JSON.parse(readFileSync(join(FORGED, 'pins.json'), 'utf8')) as { es384: string; ed25519: string; rows: Record<string, string> };
+
+  it('the genuine ES384 record reads PASS, exit 0, under the ES384 pin', () => {
+    expect(run(`verify ${join(FORGED, 'genuine.json')} --trust-anchor ${FORGED_PINS.es384} --json`, FIPS).exitCode).toBe(0);
+  });
+
+  for (const [file, label] of Object.entries(FORGED_PINS.rows)) {
+    it(`${label}: FAIL, exit 1, under the ES384 pin and both pins`, () => {
+      for (const anchors of [[FORGED_PINS.es384], [FORGED_PINS.ed25519, FORGED_PINS.es384]]) {
+        const flags = anchors.map((a) => `--trust-anchor ${a}`).join(' ');
+        const r = run(`verify ${join(FORGED, file)} ${flags} --json`, FIPS);
+        expect(r.exitCode).toBe(1);
+        const json = JSON.parse(r.stdout) as { verdict: string; brokenAt: { code: string } };
+        expect(json.verdict).toBe('failed');
+        expect(json.brokenAt.code).not.toBe('CHAIN_UNSUPPORTED_ALGORITHM');
+      }
+      expect(run(`verify ${join(FORGED, file)} --trust-anchor ${FORGED_PINS.es384} --json`).exitCode).toBe(1);
+    });
+  }
+
+  /** The Ed25519 history with its last entry's signature replaced and its hash recomputed. */
+  const lastSignedWith = (signature: Uint8Array): string => {
+    const exp = JSON.parse(readFileSync(SUCCESSOR, 'utf8')) as { entries: Array<{ integrity: { coseSign1: string; payloadHash: string } }> };
+    const e = exp.entries.at(-1)!;
+    // The envelope ends in the 64-byte signature, a CBOR byte string headed 0x58 0x40.
+    const raw = Buffer.from(e.integrity.coseSign1, 'base64');
+    expect([...raw.subarray(-66, -64)]).toEqual([0x58, 0x40]);
+    const head = signature.length < 24 ? [0x40 + signature.length] : [0x58, signature.length];
+    const envelope = Buffer.concat([raw.subarray(0, -66), Buffer.from(head), signature]);
+    e.integrity.coseSign1 = envelope.toString('base64');
+    e.integrity.payloadHash = createHash('sha256').update(envelope).digest('hex');
+    return tmpJson(exp);
+  };
+
+  it('an all-zero signature reads FAIL, exit 1, with a named failure', () => {
+    const r = human(`verify ${lastSignedWith(new Uint8Array(64))}`);
+    expect(r.status).toBe(1);
+    expect(r.stdout).toMatch(/Broken at position \d+: CHAIN_SIGNATURE_INVALID/);
+  });
+
+  it('a signature of the wrong length reads FAIL, exit 1, CHAIN_SIGNATURE_INVALID', () => {
+    for (const length of [0, 63, 65]) {
+      const r = run(`verify ${lastSignedWith(new Uint8Array(length).fill(7))} --json`, FIPS);
+      expect(r.exitCode).toBe(1);
+      expect((JSON.parse(r.stdout) as { brokenAt: { code: string } }).brokenAt.code).toBe('CHAIN_SIGNATURE_INVALID');
+    }
   });
 
   it('an altered entry under the ES384 pin reads FAIL, exit 1, Broken at that entry, with the uncomputed checks summed up', () => {

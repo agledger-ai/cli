@@ -72,6 +72,9 @@ const FROM_STALE_PIN = 'follows from the old pin, as above; not evidence of tamp
 /** What an unverifiable result says beside a finding that follows from the checks this host refused. */
 const FROM_REFUSED = 'follows from the checks this host could not compute, as above; not evidence of tampering';
 
+/** The same, where no pin this host computes was given and the key statements this host could not check were assumed. */
+const ON_UNCHECKED_STATEMENTS = 'rests on key statements this host could not check, as above';
+
 /** One prose string from a result, its option names given as this command's flags. */
 export function flagWording(text: string): string {
   return OPTION_FLAGS.reduce((s, [pattern, flag]) => s.replace(pattern, flag), text);
@@ -572,9 +575,13 @@ export default class Verify extends BaseCommand {
     const stalePin = pinNotMet && trust.successorPins.length > 0;
     const fromStalePin = stalePin ? ` (${FROM_STALE_PIN})` : '';
     // On an unverifiable result, a finding that is not itself a check this
-    // host refused follows from one, and is marked so.
+    // host refused follows from one, and is marked so. With no pin this host
+    // computes, the key statements this host could not check were assumed as
+    // well, so the mark says the finding rests on them and claims no more.
+    const statementsAssumed = result.uncomputable.assumed === 'data-and-key-statements';
+    const refusedMark = statementsAssumed ? ON_UNCHECKED_STATEMENTS : FROM_REFUSED;
     const marked = (code: string): string =>
-      stalePin ? fromStalePin : verdict === 'unverifiable' && code !== 'CHAIN_UNSUPPORTED_ALGORITHM' ? ` (${FROM_REFUSED})` : '';
+      stalePin ? fromStalePin : verdict === 'unverifiable' && code !== 'CHAIN_UNSUPPORTED_ALGORITHM' ? ` (${refusedMark})` : '';
     const icon = verdict === 'failed'
       ? 'FAIL'
       : verdict === 'unverifiable'
@@ -586,7 +593,7 @@ export default class Verify extends BaseCommand {
     );
 
     if (verdict === 'unverifiable') {
-      out.write(`       ${unverifiableDetail(result.uncomputable)} The first failure is shown below, and any finding that is not CHAIN_UNSUPPORTED_ALGORITHM is marked as following from those checks; the --json result lists each one.\n`);
+      out.write(`       ${unverifiableDetail(result.uncomputable)} The first failure is shown below, and any finding that is not CHAIN_UNSUPPORTED_ALGORITHM is marked as ${statementsAssumed ? 'resting on key statements this host could not check' : 'following from those checks'}; the --json result lists each one.\n`);
     } else if (stalePin) {
       out.write(`       ${pinPredatesDetail(trust.successorPins)} The findings below follow from the old pin alone and are listed as such.\n`);
     } else if (pinNotMet) {
