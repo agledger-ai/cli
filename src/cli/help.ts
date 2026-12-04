@@ -95,6 +95,10 @@ export function commandHelp(config: CliConfig, id: string, command: CommandClass
     sections.push(`FLAGS\n${body.join('\n\n')}`);
   }
 
+  if (command.exitCodes && command.exitCodes.length > 0) {
+    sections.push(`EXIT CODES\n${table(command.exitCodes.map(([code, meaning]): [string, string] => [String(code), meaning]), '  ')}`);
+  }
+
   if (command.examples && command.examples.length > 0) {
     sections.push(`EXAMPLES\n${command.examples.map((example) => `  $ ${example}`).join('\n\n')}`);
   }

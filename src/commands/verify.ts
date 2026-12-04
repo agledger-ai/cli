@@ -109,6 +109,14 @@ export default class Verify extends BaseCommand {
   static override description =
     'Verify a record audit export offline (COSE_Sign1 envelope, RFC 9052; ML-DSA, ES384, ES256 or Ed25519).';
 
+  static override exitCodes = [
+    [0, 'verified, no failures (read the verdict: trusted with a --trust-anchor, unanchored without one)'],
+    [1, 'verification FAILED: the chain or the key statements do not hold up. The only code that is evidence of tampering'],
+    [2, "no verdict: the file is missing, unreadable or not one record's audit export, or a flag is wrong"],
+    [EXIT_NOT_ANCHORED, 'NOT ANCHORED: a --trust-anchor was given and did not anchor the run (an export from another Server, or a pin from before the Server moved to ML-DSA)'],
+    [EXIT_UNVERIFIABLE, 'COULD NOT VERIFY: the export was read, and this host could not compute some of its signatures; nothing was refuted'],
+  ] as const;
+
   static override examples = [
     'agledger verify audit-export.json --trust-anchor sha256:<64 hex>',
     'agledger verify audit-export.json',

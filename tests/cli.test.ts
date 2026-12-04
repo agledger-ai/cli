@@ -105,6 +105,19 @@ describe('command surface', () => {
     }
   });
 
+  it('verify --help and help-json verify say what each exit code means', () => {
+    const help = run('verify --help').stdout;
+    expect(help).toContain('EXIT CODES');
+    expect(help).toMatch(/\n {2}1 +verification FAILED/);
+    expect(help).toMatch(/\n {2}3 +NOT ANCHORED/);
+    expect(help).toMatch(/\n {2}4 +COULD NOT VERIFY/);
+    const schema = JSON.parse(run('help-json verify').stdout);
+    expect(Object.keys(schema.exitCodes)).toEqual(['0', '1', '2', '3', '4']);
+    expect(schema.exitCodes['1']).toContain('evidence of tampering');
+    // A command with no codes of its own carries no section.
+    expect(run('discover --help').stdout).not.toContain('EXIT CODES');
+  });
+
   it('help-json returns schema for `api` with key flags', () => {
     const result = run('help-json api --json');
     expect(result.exitCode).toBe(0);

@@ -26,6 +26,8 @@ export class ExitError extends Error {
 export interface CommandClass {
   readonly description?: string;
   readonly examples?: readonly string[];
+  /** Exit codes this command gives a meaning of its own, as `[code, meaning]`. */
+  readonly exitCodes?: ReadonlyArray<readonly [number, string]>;
   /** A usage line that replaces the generated one. */
   readonly usage?: string;
   readonly args?: Record<string, ArgDef>;
@@ -45,6 +47,7 @@ export function allFlags(command: {
 export abstract class Command {
   static description?: string;
   static examples?: readonly string[];
+  static exitCodes?: ReadonlyArray<readonly [number, string]>;
   static usage?: string;
   static args?: Record<string, ArgDef>;
   static flags?: Record<string, FlagDef>;

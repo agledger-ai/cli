@@ -40,6 +40,8 @@ export default class HelpJson extends BaseCommand {
             },
           ]),
       ),
+      // What each exit code means on a command that gives codes a meaning of its own.
+      ...(cmd.exitCodes ? { exitCodes: Object.fromEntries(cmd.exitCodes.map(([code, meaning]) => [String(code), meaning])) } : {}),
     });
   }
 }
