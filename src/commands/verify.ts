@@ -150,8 +150,8 @@ export default class Verify extends BaseCommand {
       multiple: true,
       multipleNonGreedy: true,
       description:
-        '<hubId>=<key>: a peer Server\'s Ed25519 federation key as its operator gives it (base64 SPKI DER, ' +
-        'or base64 of the raw 32 bytes the handshake registered). A receiving Server seals each peer message ' +
+        '<hubId>=<key>: a peer Server\'s federation key as its operator gives it ' +
+        '(ML-DSA-87 or ES384 as base64 SPKI DER; for a Server before 4.0.0 its Ed25519 key as base64 SPKI DER or base64 of the raw 32 bytes). A receiving Server seals each peer message ' +
         'it accepts on the chain entry it writes (payload.wire), as the peer signed it. Every sealed message is ' +
         'held to its body hash and to its entry; one from a hub given here also has its signature re-verified ' +
         'under that key, which checks what the peer asserted from this export alone. A failure is ' +
@@ -438,7 +438,7 @@ export default class Verify extends BaseCommand {
   private parseFederationKeys(values: readonly string[]): FederationKeyEntry[] {
     const out: FederationKeyEntry[] = [];
     const shape =
-      'Each --federation-key is <hubId>=<key>: the peer\'s hub id, then its Ed25519 federation key as base64 SPKI DER or base64 of the raw 32 bytes, as its operator gives it.';
+      'Each --federation-key is <hubId>=<key>: the peer\'s hub id, then its federation key as its operator gives it (ML-DSA-87 or ES384 as base64 SPKI DER; for a Server before 4.0.0 its Ed25519 key as base64 SPKI DER or base64 of the raw 32 bytes).';
     for (const value of values) {
       const at = value.indexOf('=');
       const hubId = at === -1 ? '' : value.slice(0, at).trim();
@@ -447,7 +447,7 @@ export default class Verify extends BaseCommand {
         this.failWith(ErrorCode.INVALID_FIELD, `Invalid --federation-key ${JSON.stringify(value)}.`, ExitCode.USAGE_ERROR, shape);
       }
       if (normalizeFederationKey(key) === null) {
-        this.failWith(ErrorCode.INVALID_FIELD, `Invalid --federation-key for hub ${hubId}: the key is not an Ed25519 public key.`, ExitCode.USAGE_ERROR, shape);
+        this.failWith(ErrorCode.INVALID_FIELD, `Invalid --federation-key for hub ${hubId}: the key is not a federation public key.`, ExitCode.USAGE_ERROR, shape);
       }
       out.push({ hubId, publicKey: key });
     }
@@ -595,7 +595,15 @@ export default class Verify extends BaseCommand {
       );
     }
 
-    const { skipped } = result.signatureCoverage;
+    const { skipped, pending, batched } = result.signatureCoverage;
+    if (result.valid && batched > 0) {
+      out.write(`       Batched: ${batched} of ${result.totalEntries} entries are signed through a batch head, each verified by its inclusion proof.\n`);
+    }
+    if (result.valid && pending > 0) {
+      out.write(
+        `       Pending: ${pending} of ${result.totalEntries} entries were written just before this export and no signed batch head covers them yet. They are NOT verified. Export the record again and re-run.\n`,
+      );
+    }
     if (result.valid && skipped > 0) {
       out.write(
         `       Unsigned: ${skipped} of ${result.totalEntries} entries carry no signature (written before the install registered its first key), so they are covered by the hash chain only.\n`,
@@ -603,12 +611,15 @@ export default class Verify extends BaseCommand {
     }
 
     if (result.valid) {
+      // An entry still waiting for its batch head carries no signature yet, so
+      // "every signature" would overstate what was checked.
+      const every = pending > 0 ? `every Server signature the export carries (${result.verifiedEntries} of ${result.totalEntries} entries)` : 'every Server signature';
       out.write(
         verdict === 'trusted'
-          ? '       Hash chain contiguous, every Server signature verified under a key linked to your trust anchor.\n'
+          ? `       Hash chain contiguous, ${every} verified under a key linked to your trust anchor.\n`
           : trust.status === 'no_anchored_signature'
             ? '       Hash chain contiguous, but no Server signature verified under a key your trust anchor reaches.\n'
-            : '       Hash chain contiguous and every Server signature verifies, against keys nobody pinned.\n',
+            : `       Hash chain contiguous and ${every} verifies, against keys nobody pinned.\n`,
       );
       return;
     }
