@@ -263,8 +263,9 @@ export default class Verify extends BaseCommand {
         'bytes that differ between pages under one id fail EXPORT_PAGE_CONFLICT. A chain the walk holds from position 1 ' +
         'to the end of the walk gets the full verdict; one it holds from a later position, one in a walk that stops ' +
         'before its end, and every chain of a query with a to bound, is held in part and reads VERIFIED, NOT ANCHORED at ' +
-        'best. A page states where it ends and not where it began, so the walk\'s chains are the ones its pages hold: a ' +
-        'page missing before or between the pages given shows only through a chain (one that starts above position 1 ' +
+        'best. Pages from Server 4.0.0 state the cursor each was requested with, so a page missing before or between ' +
+        'the pages given breaks that link. The cursors are unsigned, so a page removed with every cursor rewritten to ' +
+        'hide it, or one missing from pages that state no cursor, shows only through a chain (one that starts above position 1 ' +
         'on a walk with no from bound, or a gap inside one), or through --checkpoints or --anchor-doc naming a chain ' +
         'the walk holds no entry of. A walk that does not end at a null nextCursor, or shows a page missing, reads ' +
         'VERIFIED, NOT ANCHORED at best, whatever holds its chains. Each page states when the Server read it (exportMetadata.exportDate): a batched entry served on a page ' +

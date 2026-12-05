@@ -354,7 +354,7 @@ export function walkReportLines(result: WalkResult, files: readonly string[], se
   }
   lines.push(
     result.walk.endsAtNullCursor
-      ? 'Walk: ends at a null nextCursor, and nothing in the pages shows one missing. A page states where it ends and not where it began, so the chains of this walk are the ones these pages hold.'
+      ? `Walk: ${result.walk.cursors === 'all' ? 'ends at a null nextCursor, and the pages link by their cursors: the first was requested with none, each later one with the nextCursor of the page before it. The cursors are unsigned; a page removed with every cursor rewritten to hide it shows where something signed names what it held.' : 'ends at a null nextCursor, and nothing in the pages shows one missing. The pages state no cursor they were requested with (a Server before 4.0.0), so a page missing before or between them shows only where something signed names what it held.'}`
       : 'Walk: does NOT end at a null nextCursor, or shows a page missing; it reads not anchored at best:',
   );
   for (const reason of result.walk.incomplete) lines.push(`  - ${reason}`);
