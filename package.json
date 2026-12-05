@@ -1,6 +1,6 @@
 {
   "name": "@agledger/cli",
-  "version": "3.0.0",
+  "version": "4.0.0",
   "description": "AGLedger CLI: the AGLedger API from the command line, for developers and agents. Self-hosted, signed, hash-chained. Patent pending.",
   "license": "SEE LICENSE IN LICENSE",
   "type": "module",
@@ -30,7 +30,7 @@
     "prepublishOnly": "npm run build && npm run lint:pkg"
   },
   "dependencies": {
-    "@agledger/verify-core": "^3.0.0"
+    "@agledger/verify-core": "^4.0.0"
   },
   "devDependencies": {
     "@arethetypeswrong/cli": "^0.18.3",
