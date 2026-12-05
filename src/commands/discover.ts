@@ -58,7 +58,8 @@ export default class Discover extends BaseCommand {
     this.output(result);
 
     // The report is printed either way. A Server that does not answer /health
-    // is a failed check, so the exit code says so (9 unreachable, 10 timed out).
+    // is a failed check, so the exit code says so (9 when no connection is made, including a connect that never completes; 10 when a connection
+    // is accepted and no answer comes).
     if (health.status === 'rejected') {
       const timedOut = health.reason instanceof DOMException && health.reason.name === 'AbortError';
       this.exit(timedOut ? ExitCode.TIMEOUT : ExitCode.NETWORK_ERROR);

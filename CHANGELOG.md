@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+### Fixed
+
+- `agledger verify --help` states exit 4 as the signatures this host refused not being verified, so the result is not a verified result.
+- `agledger discover` documents exit 9 as no connection made, including a connect that never completes, and exit 10 as a connection accepted with no answer.
+
 ## [3.0.0] - 2026-12-04
 
 Built for AGLedger Server 4.0.0. API-key use works against a Server 2.0 or later; OIDC cert exchange needs a Server 4.0.0 or later (against an older Server, keep the previous major release for cert exchange).

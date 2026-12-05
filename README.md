@@ -501,7 +501,7 @@ The verdicts and exit codes are the ones an export gets. `--json` carries a
 ```bash
 agledger list-commands --json          # The CLI-local commands
 agledger help-json api --json          # Schema for `api` (args + flags)
-agledger discover                       # Health + identity + quickstart; exit 9 when the Server is unreachable
+agledger discover                       # Health + identity + quickstart; exit 9 when no connection is made (refused, unresolved, or a connect that never completes), 10 when a connection is accepted and no answer comes
 agledger api GET /openapi.json          # Full API route catalog
 ```
 
@@ -510,7 +510,7 @@ agledger api GET /openapi.json          # Full API route catalog
 | Command | Purpose |
 |---|---|
 | `api` | Call any API endpoint |
-| `discover` | Health + identity + scopes + quickstart; prints the report and exits 9 when the Server does not answer `/health` (10 on a timeout) |
+| `discover` | Health + identity + scopes + quickstart; prints the report and exits 9 when no connection to the Server is made, including a connect that never completes, and 10 when a connection is accepted and `/health` does not answer |
 | `login` | Verify an API key (or, with `--oidc`, an OIDC token source) and store it in `~/.agledger/config.json` (0600) |
 | `logout` | Remove the active profile, the one named by `--profile`, or all of them with `--all`; exits 2 `MISSING_INPUT` when there is no such profile to remove. Removing the active profile leaves none active (`activeProfile: null` in the output): pick another with `config use` |
 | `auth` | Check current login state and show the identity, including the OIDC cert (exit 0 when nothing is configured) |

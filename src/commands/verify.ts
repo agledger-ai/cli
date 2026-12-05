@@ -219,7 +219,7 @@ export default class Verify extends BaseCommand {
     [1, 'verification FAILED: the chain, the read log or the key statements do not hold up. The only code that is evidence of tampering'],
     [2, "no verdict: a file is missing or unreadable, it is neither a record's audit export nor a page of the bulk or schema-chain export, a flag is wrong, an export walk holds no entries (EMPTY_WALK), a --as-of is earlier than a signed time the artifact holds, or this Node.js is older than 24.6.0 (RUNTIME_BELOW_FLOOR: nothing is checked)"],
     [EXIT_NOT_ANCHORED, 'NOT ANCHORED: a --trust-anchor was given and did not anchor the run (an export from another Server, or a pin from before the Server moved to ML-DSA), entries rest on an Ed25519, ES256 or ES384 key no history seal covers, an export walk holds a chain only in part, does not end at a null nextCursor, or shows a page missing, or an anchor or listed checkpoint signs a position above the last entry held and no --as-of was given (each is listed with why)'],
-    [EXIT_UNVERIFIABLE, 'COULD NOT VERIFY: the export was read, this host refused to compute some of its signatures under algorithms this verifier supports, and it would be valid if the checks this host refused had verified; nothing was refuted'],
+    [EXIT_UNVERIFIABLE, 'COULD NOT VERIFY: the export was read, this host refused to compute some of its signatures under algorithms this verifier supports, and it would be valid if the checks this host refused had verified. The signatures this host refused were not verified, so this is not a verified result'],
   ] as const;
 
   static override examples = [
