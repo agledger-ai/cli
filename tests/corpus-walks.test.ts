@@ -133,7 +133,7 @@ interface Report {
   verdict: string;
   valid: boolean;
   brokenAt?: { code: string; position: number; chainKey?: string | null };
-  walk?: { complete: boolean };
+  walk?: { endsAtNullCursor: boolean };
   chains?: Array<{ chainKey: string; firstPosition: number; lastPosition: number; result: { totalEntries: number } }>;
   query?: { filter: { from: string | null; to: string | null } | null };
   signatureCoverage?: { signed: number; unsigned: number; skipped: number };
@@ -163,7 +163,7 @@ function run(v: Vector): void {
     if (v.brokenAt !== undefined) expect(r.brokenAt?.position).toBe(v.brokenAt);
     if (v.brokenChain !== undefined) expect(r.brokenAt?.chainKey).toBe(v.brokenChain);
   }
-  if (v.expectWalkComplete !== undefined) expect(r.walk?.complete).toBe(v.expectWalkComplete);
+  if (v.expectWalkComplete !== undefined) expect(r.walk?.endsAtNullCursor).toBe(v.expectWalkComplete);
   if (v.expectChains !== undefined) {
     const order = (a: { chainKey: string }, b: { chainKey: string }): number => a.chainKey.localeCompare(b.chainKey);
     const held = (r.chains ?? []).map((c) => ({ chainKey: c.chainKey, firstPosition: c.firstPosition, lastPosition: c.lastPosition, entries: c.result.totalEntries }));
@@ -237,9 +237,9 @@ describe('conformance corpus: what agledger verify reads from the walk and bucke
     const pages = [...(v.pages ?? [])].reverse().map(at);
     const r = cli(['verify', ...pages, ...flagsOf(v.options), '--json']);
     expect(r.exitCode).toBe(0);
-    expect(JSON.parse(r.stdout)).toMatchObject({ verdict: 'trusted', walk: { complete: true, incomplete: [] }, files: v.pages?.map(at) });
+    expect(JSON.parse(r.stdout)).toMatchObject({ verdict: 'trusted', walk: { endsAtNullCursor: true, incomplete: [] }, files: v.pages?.map(at) });
     const dir = cli(['verify', at(v.file), ...flagsOf(v.options), '--json']);
-    expect(JSON.parse(dir.stdout)).toMatchObject({ verdict: 'trusted', walk: { complete: true } });
+    expect(JSON.parse(dir.stdout)).toMatchObject({ verdict: 'trusted', walk: { endsAtNullCursor: true } });
   });
 
   it('dates batched rows by their own page with no --as-of, and says so in the human report', () => {
@@ -253,11 +253,11 @@ describe('conformance corpus: what agledger verify reads from the walk and bucke
 
   it('reads each page at its own read time when --as-of is given too, and says so with the field name kept', () => {
     const v = vector('bulk', 'bulk/batched-pending-within-grace');
-    const r = cli(['verify', ...(v.pages ?? []).map(at), ...flagsOf(v.options), '--as-of', '2020-01-01T00:00:00Z', '--json']);
+    const r = cli(['verify', ...(v.pages ?? []).map(at), ...flagsOf(v.options), '--as-of', '2099-01-01T00:00:00Z', '--json']);
     expect(r.exitCode).toBe(0);
     const report = JSON.parse(r.stdout) as { verdict: string; readTime: { source: string }; walk: { notes: string[] } };
     expect(report).toMatchObject({ verdict: 'trusted', readTime: { source: 'pages' } });
-    expect(report.walk.notes).toContain('--as-of 2020-01-01T00:00:00Z was given, and every page states its own read time (exportMetadata.exportDate): each page was read at its own.');
+    expect(report.walk.notes).toContain('--as-of 2099-01-01T00:00:00Z was given, and every page states its own read time (exportMetadata.exportDate): each page was read at its own.');
   });
 
   it('reads both bucket copies of anchor/fork from one --anchor-doc per bucket directory and reports the fork', () => {
@@ -266,9 +266,11 @@ describe('conformance corpus: what agledger verify reads from the walk and bucke
     expect(r.exitCode).toBe(1);
     const report = JSON.parse(r.stdout) as { brokenAt: { code: string; position: number }; anchors: { verdicts: Array<{ source: string; objectKey?: string; code?: string }> } };
     expect(report.brokenAt).toMatchObject({ code: 'ANCHOR_FORK', position: 4 });
+    const key = v.anchorDocuments?.[0]?.objectKey;
+    expect(key).toMatch(/^vault-anchors\//);
     expect(report.anchors.verdicts.map((x) => [x.source.includes('/bucket-a/') ? 'a' : 'b', x.objectKey, x.code]).sort()).toEqual([
-      ['a', 'vault-anchors/default/01a24280-104a-7a63-b42d-942a2ef95362/4.json', 'ANCHOR_FORK'],
-      ['b', 'vault-anchors/default/01a24280-104a-7a63-b42d-942a2ef95362/4.json', 'ANCHOR_FORK'],
+      ['a', key, 'ANCHOR_FORK'],
+      ['b', key, 'ANCHOR_FORK'],
     ]);
     // One bucket alone reads as the rewrite the fork's first document shows.
     const one = cli(['verify', at(v.export as string), '--anchor-doc', at('anchor/fork/bucket-a'), ...flagsOf(v.options), '--json']);

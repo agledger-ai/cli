@@ -155,6 +155,9 @@ An export is held to more when you give it more:
 # walked for .json files (aws s3 cp --recursive of s3://<bucket>/vault-anchors/ gives one)
 agledger verify audit-export.json --trust-anchor sha256:<digest> --anchor-doc ./vault-anchors
 
+# Give the time you read the export: an anchor signed after it is set aside as newer than your read
+agledger verify audit-export.json --trust-anchor sha256:<digest> --anchor-doc ./vault-anchors --as-of 2026-12-04T09:30:00Z
+
 # Hold a compliance record's body to the contentHash its COMPLIANCE_ATTESTATION entry signs
 agledger api GET /v1/records/<record-id>/compliance-records/<compliance-record-id> > compliance-record.json
 agledger verify audit-export.json --trust-anchor sha256:<digest> --compliance-record compliance-record.json
@@ -169,8 +172,21 @@ fails `ANCHOR_CHAIN_CUT`, one whose tip is not the entry at its position
 carries covers it (a `RESTORE_EPOCH` entry on the platform-ops chain, signed
 after the anchor; its link in that chain is established only by a dump of the
 chain, with `agledger-verify`). Every other document is listed as not comparable
-with its reason. Only anchors signed at or before the export's
-`anchorsJudgedThroughIat` are judged. The bucket key is read from each path, and
+with its reason; those of other chains are counted on one line (`--list-anchors`
+lists each), and a directory that holds no `.json` file is exit 2. Anchors are
+judged through `--as-of` less one second, else the export's own read time
+(`anchorsJudgedThroughIat`), which nothing signs: an anchor above the last entry
+held that is set aside on that time, or with no read time at all, holds the
+verdict at `VERIFIED, NOT ANCHORED` (exit 3 under a pin) until `--as-of` is
+given, and one signed before `--as-of` above the last entry fails
+`ANCHOR_CHAIN_CUT`. `--as-of` takes precedence over the times the export states
+about itself; a time earlier than a signed time the export holds is exit 2
+naming the entry, and a time the export states that is earlier than one it holds
+fails `EXPORT_READ_TIME_INVALID`. `--acknowledgements <file|dir>` (repeatable)
+gives acknowledgements of lost history the export does not carry: another
+record's export (its `checkpointEvidence.acknowledgedRewinds`), the pages of a
+bulk walk under a platform key, or a JSON array of `acknowledgedRewinds` items;
+each is verified from its own envelope. The bucket key is read from each path, and
 the document must name it. `--compliance-record` (repeatable; a `GET` response,
 an array of them, or the list response) binds each compliance record by its id
 to the entry that names it: its attestation must hash (SHA-256 over RFC 8785) to
@@ -187,12 +203,15 @@ printed beside each attestation as its unsigned answer, outside the verdict.
 ### Walks of the bulk and schema-chain exports
 
 `agledger verify` also verifies a walk of `GET /v1/audit-vault/export` (the
-bulk export) or `GET /v1/audit-vault/schema-chain/export`: every page from the
-first to the one whose `nextCursor` is null, each saved to its own file, JSON or
+bulk export) or `GET /v1/audit-vault/schema-chain/export`: the pages of one
+query, the last with a `nextCursor` of null, each saved to its own file, JSON or
 NDJSON (`?format=ndjson`). Give the page files, or the directory that holds
-them and nothing else; the pages are put in walk order by what they hold, not by
-their names (a page with no entry, as a held-back retry can be, sits where its
-`nextCursor` resumes).
+them and nothing else, in any order: verify-core puts the pages in walk order by
+what they hold, not by their names (by the `exportMetadata.cursor` each page
+states from Server 4.0.0, else by its first entry; a page with no entry, as a
+held-back retry can be, sits after the page whose `nextCursor` it carries).
+Several targets are read only as the pages of one walk: record exports are
+verified one per run, and a run given several of them names each.
 
 ```bash
 # Save each page of the walk to its own file: the first page, then each next
@@ -206,14 +225,24 @@ agledger verify bulk-pages --trust-anchor sha256:<digest>
 ```
 
 A held-back page (`heldBack: true`) is part of the walk: save it, wait its
-`retryAfterSeconds`, and request its `nextCursor` again. `agledger api
---paginate` prints the entries without the pages' key material, so save the
-pages themselves.
+`retryAfterSeconds` (1 to 300), and request its `nextCursor` again. Its `heldBy`
+names the database session holding it back. `agledger api --paginate` waits
+that long itself, prints `heldBy` on stderr, and stops with `STREAM_HELD_BACK`
+past 300 seconds or 20 waits in a row; it prints the entries without the pages'
+key material, so save the pages themselves for `agledger verify`.
 
 Each chain is verified as a record export of its entries would be, with the
 keys every page carries merged; bytes that differ between pages under one id
-fail `EXPORT_PAGE_CONFLICT`. A chain the walk holds from position 1 to the end
-of the walk gets the full verdict. A chain it holds from a later position (a
+fail `EXPORT_PAGE_CONFLICT`. A page states where it ends and, from Server 4.0.0,
+the cursor it was requested with; a page missing between two pages given shows
+where a cursor does not resume, or through a chain (one that starts above
+position 1 on a walk with no `from` bound, or a gap inside one), or through
+`--checkpoints` or `--anchor-doc` naming a chain the walk holds no entry of
+(`CHECKPOINT_ROW_MISSING`, `ANCHOR_CHAIN_CUT`, inside the walk's query and under
+a trusted key). A walk that does not end at a null `nextCursor`, or shows a page
+missing (the `Walk:` line lists each reason), reads `VERIFIED, NOT ANCHORED` at
+best whatever its chains read, with or without `--checkpoints`. A chain the
+walk holds from position 1 to the end of the walk gets the full verdict. A chain it holds from a later position (a
 `from` filter, or a walk begun past its first page), one in a walk that stops
 before its end (a last page with a `nextCursor`, a held-back page, pages missing
 or from another query), and every chain of a query with a `to` bound, or whose
@@ -226,16 +255,21 @@ reaches no verdict (`EMPTY_WALK`, exit 2). Each page states when the Server read
 it (`exportMetadata.exportDate`), and a batched entry served on a page without
 its inclusion proof is judged against that page's own read time: written within
 300 seconds before it, the entry reads as waiting for its batch head; written
-earlier, it fails `BATCH_UNATTESTED`. `--as-of <RFC 3339>` is when the last page
-was read, for pages that state no read time (a Server before 4.0.0 serves
-those); with neither, each such entry fails `BATCH_UNATTESTED` and the output
-names the flag. The `Read time:` line says which source dated the walk. `--expected-entry-count`
+earlier, it fails `BATCH_UNATTESTED`. `--as-of <RFC 3339>` is when you read the
+last page: it dates the pages that state no read time (a Server before 4.0.0
+serves those) and takes precedence over the unsigned read time a page states for
+anchors and listed checkpoints; with no read time, each such entry fails
+`BATCH_UNATTESTED` and the output names the flag. The `Read time:` line says which source dated the walk. `--expected-entry-count`
 holds a schema-chain walk, and `--keys`, `--require-key-id`,
 `--require-supplied-keys`, `--agent-keys` and `--federation-key` apply as on an
 export. `--json` carries verify-core's walk result (`walk`, `chains`, `findings`,
-`readTime`, `anchors`, `query`, `serverStatement`) and `files` in walk order.
+`readTime`, `anchors`, `query`, `chainSet`, `capped`, `serverStatement`) and `files`
+in walk order. `capped` lists each reason a walk that would read `trusted` reads
+`VERIFIED, NOT ANCHORED`, each with its sentence (`walk_not_read_to_end`,
+`chain_set_undecided`, `read_time_not_given`), and `chainSet` says whether the set
+of chains the walk holds was held to a listing or anchor documents.
 `--compliance-record`, and `--expected-entry-count` on a bulk walk, are refused
-(exit 2), as `--as-of` and `--checkpoints` are on an export.
+(exit 2), as `--checkpoints` is on an export.
 
 The `Query:` line says which filter the pages establish (from the walk's cursors,
 or from the `bulkExport.queryHash` of a page an org admin read), and the
@@ -250,16 +284,22 @@ position a checkpoint signs is whole through it. `chains[].heldTo` in `--json`
 gives each chain's held position and what holds it.
 
 `--anchor-doc` on a walk compares each anchor document with the chain it signs,
-judged through the latest page read time less one second (a schema-chain walk
-through its checkpoint block when it applies one; `--as-of` for pages that state
-no read time). With no read time, an anchor at or below the last entry the walk
-holds of its chain is judged and one above it is listed. Where more than one
+judged through `--as-of` less one second, else the latest page read time less one
+second (a schema-chain walk through its checkpoint block when it applies one). A
+page's own read time is unsigned, so an anchor above the last entry the walk
+holds of its chain that is set aside on it, or with no read time, holds the walk
+at `VERIFIED, NOT ANCHORED` until `--as-of` is given. Where more than one
 failure applies to a chain, the first failure named is an acknowledgement that
 does not verify, then a fork, then a cut or a rewrite.
 On a chain held in part, an anchor outside the run held reads
-`chain_held_in_part`, and one of a chain the walk does not hold
-`chain_not_held`. The acknowledgements of lost history come from the
-platform-ops chain when the walk holds it whole (a walk under a platform key).
+`chain_held_in_part`. A document of a chain the walk holds no entry of is held to
+the walk's query as a listed checkpoint is: inside it, signed before the read and
+verifying under a trusted key, it fails `ANCHOR_CHAIN_CUT`; outside it, it is not
+compared. The acknowledgements of lost history come from the platform-ops chain
+when the walk holds it whole (a walk under a platform key), from the
+`exportMetadata.acknowledgedRewinds` each page of a Server 4.0.0 walk carries
+(read automatically, served to every caller, so an org admin's walk of an
+acknowledged rewind is accounted for), and from `--acknowledgements`.
 The `Anchors:` lines name each document's chain and verdict.
 
 ```bash

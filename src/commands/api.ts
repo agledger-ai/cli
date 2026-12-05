@@ -8,6 +8,19 @@ import { parseFields, FieldParseError, type FieldInput } from '../util/field-par
 /** How long `--paginate` waits on a held-back stream before giving the caller the cursor to resume from. */
 const HELD_BACK = { maxWaitSeconds: 300, maxWaits: 20 };
 
+/** The database session holding a page back, as the Server names it (`heldBy`), in one phrase; empty when it names none. */
+function heldByPhrase(heldBy: unknown): string {
+  if (heldBy === null || typeof heldBy !== 'object') return '';
+  const h = heldBy as Record<string, unknown>;
+  const parts = [
+    typeof h.pid === 'number' ? `pid ${h.pid}` : null,
+    typeof h.applicationName === 'string' && h.applicationName !== '' ? `application ${h.applicationName}` : null,
+    typeof h.state === 'string' ? `state ${h.state}` : null,
+    typeof h.backendType === 'string' ? `backend ${h.backendType}` : null,
+  ].filter((x) => x !== null);
+  return parts.length === 0 ? '' : ` Held by the database session: ${parts.join(', ')}.`;
+}
+
 /** Whether a string holds an ASCII control character (U+0000 to U+001F, or U+007F). */
 function hasControlCharacter(text: string): boolean {
   return [...text].some((c) => {
@@ -397,10 +410,11 @@ export default class Api extends BaseCommand {
         const resume = typeof page.nextCursor === 'string' && page.nextCursor !== '' ? page.nextCursor : cursor;
         const wait = typeof page.retryAfterSeconds === 'number' && page.retryAfterSeconds >= 0 ? page.retryAfterSeconds : 5;
         heldWaits += 1;
+        const heldBy = heldByPhrase(page.heldBy);
         if (resume === undefined || wait > HELD_BACK.maxWaitSeconds || heldWaits > HELD_BACK.maxWaits) {
           this.failWith(
             ErrorCode.STREAM_HELD_BACK,
-            `GET ${path} is held back by a long-running transaction on the Server (retryAfterSeconds ${wait}); the pages written so far are complete up to that point.`,
+            `GET ${path} is held back by a long-running transaction on the Server (retryAfterSeconds ${wait}); the pages written so far are complete up to that point.${heldBy}`,
             ExitCode.GENERAL_ERROR,
             resume === undefined
               ? 'Run the same command again later.'
@@ -408,6 +422,7 @@ export default class Api extends BaseCommand {
             resume === undefined ? undefined : { cursor: resume },
           );
         }
+        process.stderr.write(`GET ${path} is held back by a long-running transaction on the Server; resuming in ${wait} second${wait === 1 ? '' : 's'}.${heldBy}\n`);
         await new Promise((r) => setTimeout(r, wait * 1000));
         cursor = resume;
         continue;

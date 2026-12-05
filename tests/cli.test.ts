@@ -1209,7 +1209,7 @@ describe('verify command', () => {
 
   it('human output says how many agent signatures were checked, and PASS speaks for the Server signatures only', () => {
     const none = human(`verify ${LIVE}/export-cert-lifecycle.json`);
-    expect(none).toMatch(/Entry count: held to the \d+ the export states; it names no checkpoint for this record yet\./);
+    expect(none).toMatch(/Entry count: \d+, as the export states, unsigned; it names no checkpoint for this record yet, so a chain cut from the end with the count edited would pass\./);
     expect(none).toContain('Agent signatures: 6 sealed on the chain, not checked. Pass --agent-keys');
     expect(none).toContain('every Server signature verifies');
     expect(none).not.toContain('every signature verified');
@@ -2445,6 +2445,47 @@ describe('agledger api --paginate: a held-back page is waited on, not read as th
     }
   });
 
+  it('names the database session holding a page back, on stderr while it waits and in the error when it gives up', async () => {
+    const heldBy = { pid: 4242, applicationName: 'pg_dump', state: 'active', backendType: 'client backend' };
+    const { server, url } = await serve((cursor) => (cursor === ''
+      ? { data: [{ n: 1 }], hasMore: true, nextCursor: 'c1', heldBack: true, retryAfterSeconds: 0, heldBy }
+      : { data: [{ n: 2 }], hasMore: false, heldBack: false, heldBy: null }));
+    try {
+      const result = await runAsync(['api', 'GET', '/v1/audit-vault/export', '--paginate', '--api-url', url], {});
+      expect(result.exitCode).toBe(0);
+      expect(result.stderr).toContain('resuming in 0 seconds. Held by the database session: pid 4242, application pg_dump, state active, backend client backend.');
+    } finally {
+      server.close();
+    }
+    const long = await serve(() => ({ data: [], hasMore: true, nextCursor: 'c1', heldBack: true, retryAfterSeconds: 301, heldBy }));
+    try {
+      const result = await runAsync(['api', 'GET', '/v1/audit-vault/export', '--paginate', '--api-url', long.url], {});
+      expect(result.exitCode).toBe(1);
+      expect(JSON.parse(result.stderr.trim().split('\n').at(-1)!).message).toContain('retryAfterSeconds 301); the pages written so far are complete up to that point. Held by the database session: pid 4242');
+    } finally {
+      long.server.close();
+    }
+  });
+
+  it('treats the read-log proof route\'s 409 (retryable false) as terminal: one request, the Server\'s body as the error', async () => {
+    let asked = 0;
+    const server: Server = createServer((_req, res) => {
+      asked += 1;
+      res.writeHead(409, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ code: 'READ_LOG_ROOT_MISMATCH', message: 'The log does not reproduce the signed root.', retryable: false }));
+    });
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    try {
+      const url = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+      const result = await runAsync(['api', 'GET', '/v1/audit/org-reads/checkpoints/abc/proof', '--api-url', url, '--paginate'], {});
+      expect(result.exitCode).not.toBe(0);
+      expect(asked).toBe(1);
+      expect(JSON.parse(result.stderr.trim().split('\n').at(-1)!)).toMatchObject({ error: true, retryable: false });
+    } finally {
+      server.close();
+    }
+  });
+
   it('gives the cursor to resume from when the Server asks for a longer wait than it will make', async () => {
     const { server, url } = await serve(() => ({ data: [{ n: 1 }], hasMore: true, nextCursor: 'c1', heldBack: true, retryAfterSeconds: 3600 }));
     try {
@@ -2550,8 +2591,8 @@ describe('verify command: a walk of the bulk or schema-chain export', () => {
     const files = filesIn(copyOf('bulk-ndjson')).reverse();
     const r = human(`verify ${files.join(' ')} --trust-anchor ${PIN}`);
     expect(r.status).toBe(0);
-    expect(r.stdout.startsWith('PASS  Bulk export walk: 2 pages in 2 files, ordered by their first entry')).toBe(true);
-    expect(r.stdout).toContain('Walk: complete, from its first page to the one whose nextCursor is null.');
+    expect(r.stdout.startsWith('PASS  Bulk export walk: 2 pages in 2 files, put in walk order by what they hold')).toBe(true);
+    expect(r.stdout).toContain('Walk: ends at a null nextCursor, and nothing in the pages shows one missing.');
     expect(r.stdout).toContain('Entries: 69/69 verified');
     expect(r.stdout).toContain('Chains: 26 (26 whole, 0 held in part): 26 trusted');
     expect(r.stdout).toContain('Server statement: hashChainValid true on all 2 pages (unsigned; read beside the verdict, not as part of it)');
@@ -2561,9 +2602,9 @@ describe('verify command: a walk of the bulk or schema-chain export', () => {
     const d = copyOf('bulk-ndjson');
     const r = run(`verify ${d} --trust-anchor ${PIN} --json`);
     expect(r.exitCode).toBe(0);
-    const json = JSON.parse(r.stdout) as { verdict: string; kind: string; files: string[]; walk: { complete: boolean }; chains: unknown[] };
+    const json = JSON.parse(r.stdout) as { verdict: string; kind: string; files: string[]; walk: { endsAtNullCursor: boolean }; chains: unknown[] };
     expect(Object.keys(json)[0]).toBe('verdict');
-    expect(json).toMatchObject({ verdict: 'trusted', kind: 'bulk', walk: { complete: true } });
+    expect(json).toMatchObject({ verdict: 'trusted', kind: 'bulk', walk: { endsAtNullCursor: true } });
     expect(json.files).toEqual(filesIn(d));
     expect(json.chains).toHaveLength(26);
   });
@@ -2580,10 +2621,10 @@ describe('verify command: a walk of the bulk or schema-chain export', () => {
     const r = human(`verify ${first} --trust-anchor ${PIN}`);
     expect(r.status).toBe(3);
     expect(r.stdout.startsWith('VERIFIED, NOT ANCHORED  Bulk export walk')).toBe(true);
-    expect(r.stdout).toContain('Walk: NOT established as complete:');
+    expect(r.stdout).toContain('Walk: does NOT end at a null nextCursor, or shows a page missing; it reads not anchored at best:');
     expect(r.stdout).toContain('The last page has a nextCursor: more entries follow it.');
     expect(r.stdout).toMatch(/Chains listed: 12 \(failed, could not verify, held in part/);
-    expect(r.stdout).toContain('12 of the walk\'s 12 chains read as not anchored, 12 held only in part. Each is listed below with why.');
+    expect(r.stdout).toContain('the walk does not end at a null nextCursor, or shows a page missing. Each is listed below with why.');
     expect(r.stdout).toMatch(/01a23f96-8044-7374-9ac5-7fa03a4ba4f1 positions 1-7, held in part, NOT ANCHORED: /);
     const json = JSON.parse(run(`verify ${first} --trust-anchor ${PIN} --json`).stdout) as { verdict: string; valid: boolean; chains: Array<{ extent: string }> };
     expect(json).toMatchObject({ verdict: 'unanchored', valid: true });
@@ -2703,10 +2744,10 @@ describe('verify command: a walk of the bulk or schema-chain export', () => {
     expect(r.status).toBe(0);
     expect(r.stdout).toContain('Anchors: 1 document(s): agree 0, disagree 0, accounted 0, not comparable 1; none was compared with a chain, so this run holds nothing to the bucket.');
     expect(r.stdout).toContain('Judged through: iat 1796405159 (2026-12-04T17:25:59.000Z), from --as-of, less one second.');
-    expect(r.stdout).toContain('[not comparable, chain_not_held] 611beb82-9c8f-4d75-9288-444f15ff73a3: ');
+    expect(r.stdout).toContain('[not comparable, key_unknown] 611beb82-9c8f-4d75-9288-444f15ff73a3 position 5: ');
     const json = JSON.parse(run(`verify ${d} --trust-anchor ${PIN} --anchor-doc ${anchor} --json`).stdout) as { anchors: { applicability: string; judgedThroughIat: number | null; verdicts: Array<{ chainKey: string; reason: string }> } };
     expect(json.anchors.judgedThroughIat).toBeNull();
-    expect(json.anchors.verdicts[0]).toMatchObject({ chainKey: '611beb82-9c8f-4d75-9288-444f15ff73a3', reason: 'chain_not_held' });
+    expect(json.anchors.verdicts[0]).toMatchObject({ chainKey: '611beb82-9c8f-4d75-9288-444f15ff73a3', reason: 'key_unknown' });
     expect(human(`verify ${d} --trust-anchor ${PIN}`).stdout).toContain('Anchors: none given (--anchor-doc reads documents from the anchor bucket).');
   });
 
@@ -2714,11 +2755,13 @@ describe('verify command: a walk of the bulk or schema-chain export', () => {
     const bulk = filesIn(copyOf('bulk-ndjson'));
     const schema = filesIn(copyOf('schema-json'));
     const keys = join(LIVE, 'verification-keys.json');
+    const REC = join(import.meta.dirname, 'fixtures', 'anchors-4.0.0', 'anchors', 'export.json');
     const cases: Array<[string, string, RegExp]> = [
       [`${bulk[0]} ${schema[0]}`, 'INVALID_EXPORT', /^The files hold pages of both/],
-      [`${schema[0]} ${keys}`, 'INVALID_EXPORT', /is not a page of GET \/v1\/audit-vault\/export/],
-      [`${schema[0]} ${dirname(bulk[0]!)}`, 'INVALID_EXPORT', /is a directory\. Give the page files of one walk/],
-      [`${schema[0]} -`, 'INVALID_EXPORT', /^`-` reads one audit export from stdin/],
+      [`${schema[0]} ${keys}`, 'INVALID_EXPORT', /verification-keys\.json: not a page of GET \/v1\/audit-vault\/export/],
+      [`${schema[0]} ${dirname(bulk[0]!)}`, 'INVALID_EXPORT', /: a directory: a directory of one walk's pages is given on its own/],
+      [`${schema[0]} -`, 'INVALID_EXPORT', /\n {2}-: stdin, which reads one audit export/],
+      [`${REC} ${REC}`, 'INVALID_EXPORT', /^Each of these targets is verified on its own: run agledger verify once for each record export or walk\. .*\n {2}.*export\.json: a record export \(GET \/v1\/records\/\{id\}\/audit-export\), verified on its own\n {2}.*export\.json: a record export/],
     ];
     for (const [targets, code, message] of cases) {
       const r = run(`verify ${targets} --json`);
@@ -2817,9 +2860,30 @@ describe('verify command: --anchor-doc and --compliance-record on an audit expor
     expect(cut.status).toBe(1);
     expect(cut.stdout.startsWith('FAIL  Record:')).toBe(true);
     expect(cut.stdout).toContain('Broken at position 5: ANCHOR_CHAIN_CUT');
-    const late = human(`verify ${EXPORT} --trust-anchor ${PIN} --anchor-doc ${join(FX, 'anchors', 'late.json')}`);
+    const lateDoc = join(FX, 'anchors', 'late.json');
+    // On the file's own unsigned read time an anchor above the last entry is set aside, and the verdict reads not anchored.
+    const unstated = human(`verify ${EXPORT} --trust-anchor ${PIN} --anchor-doc ${lateDoc}`);
+    expect(unstated.status).toBe(3);
+    expect(unstated.stdout).toContain('Not anchored because: 1 reason');
+    expect(unstated.stdout).toContain('[read_time_not_given]');
+    expect(unstated.stdout).toContain('Give the time the artifact was read with --as-of to judge it.');
+    // On a read time the caller gives, it is set aside as signed after the read.
+    const readAt = (JSON.parse(readFileSync(EXPORT, 'utf8')) as { exportMetadata: { exportDate: string } }).exportMetadata.exportDate;
+    const late = human(`verify ${EXPORT} --trust-anchor ${PIN} --anchor-doc ${lateDoc} --as-of ${readAt}`);
     expect(late.status).toBe(0);
     expect(late.stdout).toContain('[not comparable, signed_after_read] position 9');
+    expect(late.stdout).not.toContain('Not anchored because');
+    // A read time earlier than a signed time the export holds is refused, naming the entry.
+    const early = run(`verify ${EXPORT} --trust-anchor ${PIN} --anchor-doc ${lateDoc} --as-of 2000-01-01T00:00:00Z --json`);
+    expect(early.exitCode).toBe(2);
+    expect(JSON.parse(early.stderr).message).toMatch(/--as-of 2000-01-01T00:00:00Z is earlier than the entry at position 1/);
+  });
+
+  it('names a directory that holds no anchor document instead of reading it as none given', () => {
+    const empty = mkdtempSync(join(tmpdir(), 'cli-anchor-empty-'));
+    const r = run(`verify ${EXPORT} --trust-anchor ${PIN} --anchor-doc ${empty} --json`);
+    expect(r.exitCode).toBe(2);
+    expect(JSON.parse(r.stderr).message).toMatch(/is a directory that holds no \.json file, so no anchor document was read/);
   });
 
   it('accounts for a cut a verified acknowledgement of lost history covers, exit 0', () => {
@@ -2856,7 +2920,9 @@ describe('verify command: --anchor-doc and --compliance-record on an audit expor
       [`--compliance-record ${bad}`, 'INVALID_JSON_INPUT', /^Cannot read --compliance-record /],
       [`--compliance-record ${join(dir, 'nope.json')}`, 'FILE_READ_ERROR', /^Cannot read --compliance-record /],
       [`--compliance-record ${notRecord}`, 'INVALID_FIELD', /^--compliance-record .*is not a compliance record/],
-      ['--as-of 2026-12-04T09:30:00Z', 'INVALID_FIELD', /^--as-of applies to export walks; an audit export carries its own read time/],
+      ['--as-of yesterday', 'INVALID_FIELD', /^--as-of must be an RFC 3339 instant/],
+      [`--acknowledgements ${join(dir, 'nope')}`, 'FILE_READ_ERROR', /^Cannot read --acknowledgements /],
+      [`--acknowledgements ${bad}`, 'INVALID_JSON_INPUT', /^Cannot read --acknowledgements /],
       [`--checkpoints ${join(import.meta.dirname, 'fixtures', 'live-4.0.0', 'checkpoints.json')}`, 'INVALID_FIELD', /^--checkpoints applies to export walks/],
     ] as const) {
       const r = run(`verify ${EXPORT} ${args} --json`);
