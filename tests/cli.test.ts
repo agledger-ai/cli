@@ -3016,14 +3016,14 @@ describe('verify command: a host whose runtime cannot compute Ed25519', () => {
     }
   };
 
-  it('reads COULD NOT VERIFY, exit 4, unpinned, saying nothing was verified and naming the two ways out', () => {
+  it('reads COULD NOT VERIFY, exit 4, unpinned, saying no signature was verified under an established key and naming the two ways out', () => {
     const r = human(`verify ${EXPORT}`);
     expect(r.status).toBe(4);
     expect(r.stdout.startsWith('COULD NOT VERIFY  Record:')).toBe(true);
     expect(r.stdout).not.toContain('FAIL');
     expect(r.stdout).toContain('signature checks under Ed25519 could not be computed on this host.');
     expect(r.stdout).toContain('No trust anchor this host can use was given');
-    expect(r.stdout).toContain('Nothing was verified: the record is neither verified nor refuted, and this is not a pass.');
+    expect(r.stdout).toContain('No signature here was verified under an established key: the record is neither verified nor refuted, and this is not a pass.');
     expect(r.stdout).toContain("pin the Server's current key of an algorithm this host computes (confirm it with the Server's operator), or re-run the verification on a host whose runtime computes Ed25519");
     expect(r.stdout).not.toMatch(/Nothing was found wrong|with them verified, nothing fails|not evidence of tampering/);
     expect(r.stdout).toContain('Broken at position 1: CHAIN_UNSUPPORTED_ALGORITHM');

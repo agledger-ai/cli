@@ -751,7 +751,7 @@ export abstract class BaseCommand extends Command {
     );
   }
 
-  private statusToExitCode(status: number): number {
+  protected statusToExitCode(status: number): number {
     if (status === 401) return ExitCode.AUTH_ERROR;
     if (status === 403) return ExitCode.FORBIDDEN;
     if (status === 404) return ExitCode.NOT_FOUND;

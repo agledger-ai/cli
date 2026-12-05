@@ -12,6 +12,7 @@
     "!dist/**/*.map",
     "bin",
     "LICENSE",
+    "CHANGELOG.md",
     "SKILL.md"
   ],
   "scripts": {

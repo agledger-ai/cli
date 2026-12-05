@@ -19,11 +19,11 @@ export default class ListCommands extends BaseCommand {
       { name: 'api', description: 'Call any AGLedger API endpoint (thin pass-through). Start here.' },
       { name: 'discover', description: 'Check API health, current identity, scopes, and quickstart workflow.' },
       { name: 'docs', description: 'Fetch the API\'s agent-oriented docs narrative (llms.txt / llms-full.txt).' },
-      { name: 'login', description: 'Verify an API key and store it in ~/.agledger/config.json (0600).' },
+      { name: 'login', description: 'Verify an API key, or an OIDC token source with --oidc, and store it in ~/.agledger/config.json (0600).' },
       { name: 'logout', description: 'Remove a stored profile.' },
       { name: 'auth', description: 'Check current authentication status (exit 0 whether logged in or not).' },
       { name: 'config', description: 'Inspect or switch between stored profiles (list, get, use, path).' },
-      { name: 'verify', description: 'Verify an audit export, or a walk of the bulk or schema-chain export, offline (hash chain + envelope signatures).' },
+      { name: 'verify', description: 'Verify a record audit export, a walk of the bulk or schema-chain export, or the org-read log, offline (hash chain + envelope signatures).' },
       { name: 'list-commands', description: 'List all CLI commands (this).' },
       { name: 'help-json', description: 'Get JSON schema for a specific CLI command.' },
     ];

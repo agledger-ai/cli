@@ -227,7 +227,7 @@ export default class Verify extends BaseCommand {
     'agledger verify audit-export.json',
     'agledger verify audit-export.json --keys vault-keys.json',
     'agledger verify audit-export.json --agent-keys agent-jwks.json',
-    'agledger verify audit-export.json --federation-key hub-b=MCowBQYDK2VwAyEA...',
+    'agledger verify audit-export.json --federation-key hub-b=MHYwEAYHKoZIzj0CAQYFK4EEACIDYgAE...',
     'agledger verify audit-export.json --trust-anchor sha256:<64 hex> --expected-entry-count 12',
     'agledger verify audit-export.json --json',
     'cat audit-export.json | agledger verify -',
@@ -250,6 +250,7 @@ export default class Verify extends BaseCommand {
   static override args = {
     file: Args.string({
       multiple: true,
+      shownRequired: true,
       description:
         'Path to a record\'s audit export file, JSON or the HTML export (or "-" for stdin). Or the pages of a walk of ' +
         'GET /v1/audit-vault/export (the bulk export) or GET /v1/audit-vault/schema-chain/export: one or more page files, ' +
@@ -280,8 +281,7 @@ export default class Verify extends BaseCommand {
   };
 
   static override flags = {
-    json: BaseCommand.baseFlags.json,
-    quiet: BaseCommand.baseFlags.quiet,
+    ...BaseCommand.offlineFlags,
     keys: Flags.string({
       description:
         'Path to a JSON file holding public keys you supply. Accepts a ' +

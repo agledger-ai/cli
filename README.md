@@ -2,7 +2,7 @@
 
 The official CLI for the [AGLedger](https://agledger.ai) API: change control for AI agents. Agent memory, approvals, audit trail, and notifications: one API, one signed ledger, self-hosted.
 
-Requires an AGLedger Server 2.0 or later. For a 1.x Server, use `npm i -g @agledger/cli@1.5.0`, the last release that supports it.
+Requires an AGLedger Server 2.0 or later for API-key use. OIDC cert exchange needs Server 4.0.0 or later; against an older Server, keep the previous major release for cert exchange. For a 1.x Server, use `npm i -g @agledger/cli@1.5.0`, the last release that supports it.
 
 A thin pass-through to the API. The CLI sends your request to the API as written and forwards the response. It has no per-endpoint wrappers and does not translate flags into request bodies, so a route the API adds works without a CLI release. Every AGLedger API route is reachable via `agledger api <METHOD> <path>`. An agent skill file, `SKILL.md`, ships with the package.
 
@@ -68,7 +68,7 @@ agledger api POST /v1/records/<record-id>/verdict \
 
 ## Provenance, search filters and the HTML export
 
-These are request fields and query parameters of AGLedger Server 3.0.0, sent through `agledger api` like any other.
+These are request fields and query parameters a Server offers from 3.0.0, sent through `agledger api` like any other.
 
 ```bash
 # Say which model and software produced a record or a completion. Every key is
@@ -351,7 +351,7 @@ the signed key statements the export carries from it:
   (`CHAIN_UNSUPPORTED_ALGORITHM`), such as an Ed25519 signature on a host whose
   OpenSSL FIPS provider is active, or an ML-DSA one on a Node.js build without
   ML-DSA, and the export would be valid if the checks this host refused had
-  verified. Nothing was verified, and it is not a pass. Under a
+  verified. The signatures this host refused were not verified, so this is not a verified result. Under a
   `--trust-anchor` this host computes, a key is trusted only through
   signatures this host computed: only refused signatures over data are
   assumed (`uncomputable.assumed` is `"data"`), and a succession with one
@@ -501,7 +501,7 @@ The verdicts and exit codes are the ones an export gets. `--json` carries a
 ```bash
 agledger list-commands --json          # The CLI-local commands
 agledger help-json api --json          # Schema for `api` (args + flags)
-agledger discover                       # Health + identity + quickstart
+agledger discover                       # Health + identity + quickstart; exit 9 when the Server is unreachable
 agledger api GET /openapi.json          # Full API route catalog
 ```
 
@@ -510,7 +510,7 @@ agledger api GET /openapi.json          # Full API route catalog
 | Command | Purpose |
 |---|---|
 | `api` | Call any API endpoint |
-| `discover` | Health + identity + scopes + quickstart |
+| `discover` | Health + identity + scopes + quickstart; prints the report and exits 9 when the Server does not answer `/health` (10 on a timeout) |
 | `login` | Verify an API key (or, with `--oidc`, an OIDC token source) and store it in `~/.agledger/config.json` (0600) |
 | `logout` | Remove the active profile, the one named by `--profile`, or all of them with `--all`; exits 2 `MISSING_INPUT` when there is no such profile to remove. Removing the active profile leaves none active (`activeProfile: null` in the output): pick another with `config use` |
 | `auth` | Check current login state and show the identity, including the OIDC cert (exit 0 when nothing is configured) |

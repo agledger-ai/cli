@@ -41,6 +41,8 @@ export type FlagDef = OptionFlag | BooleanFlag;
 export interface ArgDef {
   readonly description?: string;
   readonly required?: boolean;
+  /** Help shows the argument as required though the parser does not enforce it (the command checks it itself). */
+  readonly shownRequired?: boolean;
   readonly options?: readonly string[];
   /** The last positional only: it takes every remaining positional argument, as a list. */
   readonly multiple?: boolean;

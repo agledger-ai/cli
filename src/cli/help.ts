@@ -50,7 +50,7 @@ function flagUsage(name: string, def: FlagDef): string {
 /** `FILE`, `[FILE]`, or with `multiple` `FILE...` and `[FILE...]`. */
 function argName(name: string, def: ArgDef): string {
   const shown = `${name.toUpperCase()}${def.multiple ? '...' : ''}`;
-  return def.required ? shown : `[${shown}]`;
+  return def.required || def.shownRequired ? shown : `[${shown}]`;
 }
 
 function usageLine(bin: string, id: string, command: CommandClass): string {

@@ -1,5 +1,5 @@
 import { ApiClient } from '../api-client.js';
-import { BaseCommand } from '../base.js';
+import { BaseCommand, ExitCode } from '../base.js';
 
 /**
  * Cold-start discovery for agents and humans. Mirrors the MCP server's
@@ -45,16 +45,25 @@ export default class Discover extends BaseCommand {
         { step: 1, action: 'List available Record types', command: 'agledger api GET /v1/schemas' },
         { step: 2, action: 'Get schema for your Record type', command: 'agledger api GET /v1/schemas/{type}' },
         { step: 3, action: 'Create a record', command: 'agledger api POST /v1/records --data \'{...}\'' },
-        { step: 4, action: 'Submit a completion when done', command: 'agledger api POST /v1/records/{id}/completions --data \'{...}\'' },
+        { step: 4, action: 'Submit a completion when done (only for a type with a completion phase; a notarize-only type terminalizes at RECORDED on create)', command: 'agledger api POST /v1/records/{id}/completions --data \'{...}\'' },
       ],
     };
 
     result.docs = {
-      description: 'Every API response includes `nextSteps` for self-guided workflow discovery.',
+      description: 'Most API responses carry `nextSteps` for self-guided workflow discovery; follow them when present (listing pages, `GET /v1/schemas` and `GET /v1/admin/orgs` carry none).',
       openapi: '`agledger api GET /openapi.json` returns the full route catalog.',
       narrative: '`agledger docs` (or `agledger docs --full`) returns the llms.txt prose narrative.',
     };
 
     this.output(result);
+
+    // The report is printed either way. A Server that does not answer /health
+    // is a failed check, so the exit code says so (9 unreachable, 10 timed out).
+    if (health.status === 'rejected') {
+      const timedOut = health.reason instanceof DOMException && health.reason.name === 'AbortError';
+      this.exit(timedOut ? ExitCode.TIMEOUT : ExitCode.NETWORK_ERROR);
+    } else if (!health.value.ok) {
+      this.exit(this.statusToExitCode(health.value.status));
+    }
   }
 }
