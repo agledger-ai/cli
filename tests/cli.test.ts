@@ -2175,7 +2175,7 @@ describe('agledger api: a timed-out write carries its Idempotency-Key', () => {
 });
 
 describe('verify command: an embedded checkpoint and Receipts', () => {
-  const EVIDENCE = join(import.meta.dirname, 'fixtures', 'evidence-3.0.0');
+  const EVIDENCE = join(import.meta.dirname, 'fixtures', 'evidence-4.0.0');
   const human = (args: string): string =>
     execSync(`script -qec ${JSON.stringify(`node ${BIN} ${args}`)} /dev/null`, {
       encoding: 'utf-8',
@@ -2185,8 +2185,8 @@ describe('verify command: an embedded checkpoint and Receipts', () => {
   it('holds the chain to the checkpoint the export embeds', () => {
     const ok = run(`verify ${join(EVIDENCE, 'checkpoint.json')} --json`);
     expect(ok.exitCode).toBe(0);
-    expect(JSON.parse(ok.stdout).checkpointEvidence).toEqual({ position: 3, state: 'verified' });
-    expect(human(`verify ${join(EVIDENCE, 'checkpoint.json')}`)).toContain('Checkpoint: the signed checkpoint at position 3 verified; the chain is held to it.');
+    expect(JSON.parse(ok.stdout).checkpointEvidence).toEqual({ position: 5, state: 'verified' });
+    expect(human(`verify ${join(EVIDENCE, 'checkpoint.json')}`)).toContain('Checkpoint: the signed checkpoint at position 5 verified; the chain is held to it.');
 
     const cut = run(`verify ${join(EVIDENCE, 'checkpoint-cut.json')} --json`);
     expect(cut.exitCode).toBe(1);
@@ -2194,7 +2194,7 @@ describe('verify command: an embedded checkpoint and Receipts', () => {
   });
 
   it('verifies the Receipts of a ?receipts=true export', () => {
-    expect(human(`verify ${join(EVIDENCE, 'receipts.json')}`)).toContain('Receipts: 3/3 verified.');
+    expect(human(`verify ${join(EVIDENCE, 'receipts.json')}`)).toContain('Receipts: 5/5 verified.');
     const swapped = run(`verify ${join(EVIDENCE, 'receipts-swapped.json')} --json`);
     expect(swapped.exitCode).toBe(1);
     expect(JSON.parse(swapped.stdout).brokenAt.code).toBe('RECEIPT_INVALID');
