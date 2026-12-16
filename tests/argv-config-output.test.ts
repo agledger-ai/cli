@@ -384,6 +384,7 @@ describe('the exit code for each API error status, as the README documents', () 
     [401, 3],
     [403, 4],
     [404, 5],
+    [408, 8],
     [409, 6],
     [429, 7],
     [500, 8],

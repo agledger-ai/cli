@@ -757,7 +757,9 @@ export abstract class BaseCommand extends Command {
     if (status === 404) return ExitCode.NOT_FOUND;
     if (status === 409) return ExitCode.CONFLICT;
     if (status === 429) return ExitCode.RATE_LIMITED;
-    if (status >= 500) return ExitCode.SERVER_ERROR;
+    // 408: the request body did not finish arriving and nothing ran. A Server
+    // up to 4.0.0 answered the same stall 503, so it keeps that exit code.
+    if (status === 408 || status >= 500) return ExitCode.SERVER_ERROR;
     return ExitCode.GENERAL_ERROR;
   }
 }

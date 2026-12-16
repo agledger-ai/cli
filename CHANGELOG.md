@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+### Fixed
+
+- A 408 from the Server (`REQUEST_BODY_TIMEOUT`, the request body did not finish arriving and nothing ran) exits 8, as the 503 a Server up to 4.0.0 answered for the same stall did. It exited 1.
+
 ## [4.0.0] - 2026-12-05
 
 Built for AGLedger Server 4.0.0. API-key use works against a Server 2.0 or later; OIDC cert exchange needs a Server 4.0.0 or later (against an older Server, keep the previous major release for cert exchange).
