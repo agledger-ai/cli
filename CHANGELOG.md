@@ -6,11 +6,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
-### Fixed
-
-- `agledger verify --help` states exit 4 as the signatures this host refused not being verified, so the result is not a verified result.
-- `agledger discover` documents exit 9 as no connection made, including a connect that never completes, and exit 10 as a connection accepted with no answer.
-
 ## [4.0.0] - 2026-12-05
 
 Built for AGLedger Server 4.0.0. API-key use works against a Server 2.0 or later; OIDC cert exchange needs a Server 4.0.0 or later (against an older Server, keep the previous major release for cert exchange).
@@ -59,6 +54,8 @@ Built for AGLedger Server 4.0.0. API-key use works against a Server 2.0 or later
 
 ### Fixed
 
+- `agledger verify --help` states exit 4 as the signatures this host refused not being verified, so the result is not a verified result.
+- `agledger discover` documents exit 9 as no connection made, including a connect that never completes, and exit 10 as a connection accepted with no answer.
 - `agledger verify --help` no longer lists `--api-key`, `--api-url`, `--profile` or `--verbose`, which a command that makes no network call has no use for; they stay accepted and hidden, as on `logout` and `config`. Its usage and argument list both show `FILE...` as required, and the `--federation-key` example is an ES384 key rather than an Ed25519 one.
 - `agledger discover` prints its report and exits `9` when the Server does not answer `/health` (`10` on a timeout, the code of the status otherwise), where it exited `0`. Its quickstart says a completion belongs to a type with a completion phase, and that `nextSteps` is on most responses but not on listing pages, `GET /v1/schemas` or `GET /v1/admin/orgs`; `SKILL.md` says the same. `agledger list-commands` describes `login` and `verify` as `--help` does.
 - The package ships `CHANGELOG.md`.
