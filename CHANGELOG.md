@@ -4,6 +4,12 @@ All notable changes to the AGLedger CLI will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+
+- npm keywords. The README says that `agledger verify` reads the HTML export as well as the JSON one.
+
 ## [4.0.1] - 2026-12-16
 
 ### Fixed

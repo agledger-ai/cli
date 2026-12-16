@@ -2,6 +2,14 @@
   "name": "@agledger/cli",
   "version": "4.0.1",
   "description": "AGLedger CLI: the AGLedger API from the command line, for developers and agents. Self-hosted, signed, hash-chained. Patent pending.",
+  "keywords": [
+    "agledger",
+    "cli",
+    "ai-agents",
+    "audit-trail",
+    "change-control",
+    "approvals"
+  ],
   "license": "SEE LICENSE IN LICENSE",
   "type": "module",
   "bin": {

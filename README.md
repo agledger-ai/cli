@@ -1,6 +1,6 @@
 # @agledger/cli
 
-The official CLI for the [AGLedger](https://agledger.ai) API: change control for AI agents. Agent memory, approvals, audit trail, and notifications: one API, one signed ledger, self-hosted.
+The official CLI for the [AGLedger](https://agledger.ai) API: change control for AI agents. Agent memory, approvals, notifications, and audit trail: one API, one signed ledger, self-hosted.
 
 Requires an AGLedger Server 2.0 or later for API-key use. OIDC cert exchange needs Server 4.0.0 or later; against an older Server, keep the previous major release for cert exchange. For a 1.x Server, use `npm i -g @agledger/cli@1.5.0`, the last release that supports it.
 
@@ -94,7 +94,7 @@ agledger api POST /v1/records/<record-id>/verdict \
 agledger api GET /v1/records/<record-id>/audit-export -F format=html --output audit.html
 ```
 
-A text response (the `html`, `csv` and `ndjson` exports) is printed or written as the Server sent it. Use the default JSON export for `agledger verify`.
+A text response (the `html`, `csv` and `ndjson` exports) is printed or written as the Server sent it. `agledger verify` reads the default JSON export and the HTML export.
 
 ## Why a pass-through?
 
