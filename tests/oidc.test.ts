@@ -49,11 +49,13 @@ interface Harness {
 
 /**
  * Stub fetch: POST /v1/auth/oidc/cert issues `cert-<n>` with a 120s lifetime
- * starting at `issuedAt()`; every other call goes to `api`.
+ * starting at `issuedAt()`; every other call goes to `api`. `validFromLeadMs`
+ * issues a JWS-shaped cert whose validity starts that long before the mint.
  */
 function harness(
   api: (url: string, init: RequestInit, h: Harness) => Response | Promise<Response> = () => json(200, {}),
   issuedAt: () => number = () => Date.now(),
+  validFromLeadMs?: number,
 ): Harness {
   const h: Harness = { fetch: vi.fn(), exchanges: [], apiCalls: [] };
   h.fetch.mockImplementation(async (url: string, init: RequestInit) => {
@@ -61,13 +63,16 @@ function harness(
       h.exchanges.push(JSON.parse(String(init.body)));
       const n = h.exchanges.length;
       const t = issuedAt();
+      // With a lead, validity starts before the mint: `issuedAt` is that
+      // start, and the cert signs the mint itself as `iat`.
+      const claims = Buffer.from(JSON.stringify({ iat: t / 1000, nbf: (t - (validFromLeadMs ?? 0)) / 1000 })).toString('base64url');
       return json(201, {
-        certJws: `cert-${n}`,
+        certJws: validFromLeadMs === undefined ? `cert-${n}` : `h.${claims}.s${n}`,
         cert: {
           id: `cert-id-${n}`,
           agentId: 'agent-uuid',
           oidcSub: 'agent-1',
-          issuedAt: new Date(t).toISOString(),
+          issuedAt: new Date(t - (validFromLeadMs ?? 0)).toISOString(),
           expiresAt: new Date(t + 120_000).toISOString(),
         },
       });
@@ -285,6 +290,23 @@ describe('cert lifetime', () => {
     await client.request('GET', '/v1/records');
     expect(h.exchanges).toHaveLength(1);
     now += 9_000;
+    await client.request('GET', '/v1/records');
+    expect(h.exchanges).toHaveLength(2);
+  });
+
+  it('times the cert from its mint, not from a validity that starts before it', async () => {
+    let now = Date.parse('2026-09-18T00:00:00Z');
+    // 120 s from the mint, valid from 30 s before it: issuedAt to expiresAt is 150 s.
+    const h = harness(undefined, () => now, 30_000);
+    const client = new ApiClient(
+      'https://api.test',
+      new OidcCertCredential({ source: commandSource(), now: () => now, refreshFraction: 1 }),
+    );
+    await client.request('GET', '/v1/records');
+    now += 119_000;
+    await client.request('GET', '/v1/records');
+    expect(h.exchanges).toHaveLength(1);
+    now += 1_000;
     await client.request('GET', '/v1/records');
     expect(h.exchanges).toHaveLength(2);
   });

@@ -212,6 +212,16 @@ async function appendAgentKey(path: string, entry: { publicKeyJwk: AgentPublicKe
   }
 }
 
+/** The mint instant a cert JWS signs as `iat`, in milliseconds, or undefined when it carries none. */
+function mintedAt(certJws: string): number | undefined {
+  try {
+    const payload = JSON.parse(Buffer.from(certJws.split('.')[1] ?? '', 'base64url').toString('utf8')) as { iat?: unknown };
+    return typeof payload.iat === 'number' && Number.isFinite(payload.iat) ? payload.iat * 1000 : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** The `cert` object from a 201 exchange response. Carried verbatim; the CLI reads only the times. */
 export type CertInfo = Record<string, unknown> & { issuedAt?: string; expiresAt?: string };
 
@@ -587,13 +597,16 @@ export class OidcCertCredential {
         this.source.origin,
       );
     }
-    const issued = Date.parse(String(out.cert.issuedAt));
+    const issued = mintedAt(out.certJws) ?? Date.parse(String(out.cert.issuedAt));
     const expires = Date.parse(String(out.cert.expiresAt));
     const lifetime = Number.isFinite(issued) && Number.isFinite(expires) ? expires - issued : 0;
-    // The lifetime is the Server's (expiresAt - issuedAt), timed from local
-    // receipt, so a local clock that disagrees with the Server's neither
-    // re-exchanges on every request nor holds a cert past its end. A cert
-    // whose times do not parse is used for this request and re-exchanged next time.
+    // The lifetime is the Server's, from the mint to expiresAt, timed from
+    // local receipt, so a local clock that disagrees with the Server's neither
+    // re-exchanges on every request nor holds a cert past its end. The mint is
+    // the `iat` the cert signs: `cert.issuedAt` is the start of validity, which
+    // a Server sets before the mint to cover a replica whose clock is behind,
+    // and time counted from it would outlast the cert. A cert whose times do
+    // not parse is used for this request and re-exchanged next time.
     // Recorded before the cert is used, so nothing is signed under a key the
     // file does not list. A write that fails stops the command here.
     if (this.agentKeysFile !== undefined) {

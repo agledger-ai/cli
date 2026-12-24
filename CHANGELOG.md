@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+### Fixed
+
+- A configured delegation (`AGLedger-On-Behalf-Of`) is sent on a permit's `approve`, `deny`, `revoke` and `redeem` routes, which the Server seals it on. The CLI left the header off those four, so the entry recorded the agent alone.
+- An OIDC cert is refreshed on time against a Server that starts the cert's validity before its mint. The CLI measured the cert's lifetime from `cert.issuedAt`, which such a Server sets 30 seconds before the mint, so it could hold a cert up to 30 seconds past its end and pay a 401 and a second exchange. The lifetime is now measured from the `iat` the cert signs.
+
 ### Changed
 
 - npm keywords. The README says that `agledger verify` reads the HTML export as well as the JSON one.
