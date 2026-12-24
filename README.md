@@ -148,6 +148,15 @@ agledger verify audit-export.json --trust-anchor sha256:<digest>
 The HTML export (`?format=html`) verifies the same way: `agledger verify`
 reads the JSON export the page embeds.
 
+For a permit (a Record of a Type whose lifecycle is `permit`), the report
+also carries the permit's evidence, read off the same verified entries: the
+action digest, who asked, who decided and when, each use of the approval, and
+named checks under the names `GET /v1/records/<id>/permit-evidence` uses
+(`chain_intact`, `decider_is_separate`, `action_digest_consistent`,
+`redemptions_within_approval`, `redemption_numbers_complete`,
+`no_redemption_after_end`). It is the `permit` object in the JSON report, and
+a failed check exits 1.
+
 An export is held to more when you give it more:
 
 ```bash

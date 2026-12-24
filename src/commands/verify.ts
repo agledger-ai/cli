@@ -14,6 +14,8 @@ import {
   belowFloorNotice,
   runtimeBelowFloor,
   verifyAuditExport,
+  verifyPermitEvidence,
+  isPermitExport,
   verifyOrgReadCheckpoint,
   verifyOrgReadLog,
   verifyOrgReadProof,
@@ -25,6 +27,8 @@ import {
   type FederationKeyHistoryDocument,
   type AnchorDocumentInput,
   type KeyTrustReport,
+  type PermitEvidence,
+  type PermitEvidenceActor,
   type SuppliedKeyEntry,
   type Uncomputable,
   type Verdict,
@@ -733,8 +737,15 @@ export default class Verify extends BaseCommand {
     // exception trace; agents parsing stderr need {code, message, suggestion},
     // not a stack frame.
     let result: VerifyExportResult;
+    // A permit's export also answers who asked for the action, who decided
+    // and each use, read off the same verified chain.
+    let permit: PermitEvidence | null = null;
     try {
-      result = verifyAuditExport(exportData, {
+      const verify = (data: RecordAuditExportInput, options: Parameters<typeof verifyAuditExport>[1]): VerifyExportResult => {
+        permit = isPermitExport(data) ? verifyPermitEvidence(data, options) : null;
+        return permit?.chain ?? verifyAuditExport(data, options);
+      };
+      result = verify(exportData, {
         publicKeys,
         requireKeyId: flags['require-key-id'],
         requireSuppliedKeys: flags['require-supplied-keys'],
@@ -769,12 +780,16 @@ export default class Verify extends BaseCommand {
       // verify-core's result, plus the verdict @agledger/verify reports:
       // `valid` alone is true on a run that anchored nothing.
       const { verdict, ...rest } = result;
-      this.output({ verdict, ...rest });
+      this.output({ verdict, ...rest, ...(permit !== null ? { permit: permitReport(permit) } : {}) });
     } else {
       this.renderHuman(result, agentKeys !== undefined, federationKeys !== undefined, expectedEntryCount, flags['list-anchors']);
+      if (permit !== null && !this.isQuiet) process.stdout.write(permitLines(permit).join('\n') + '\n');
     }
 
     this.exitForVerdict(result.verdict, trustAnchors.length > 0);
+    // The chain can hold while what it says about the permit does not: a
+    // decision by the party that asked, or a use the approval did not cover.
+    if ((permit as PermitEvidence | null)?.overall === 'inconsistent') this.exit(ExitCode.GENERAL_ERROR);
   }
 
   /**
@@ -1373,6 +1388,65 @@ export default class Verify extends BaseCommand {
       );
     }
   }
+}
+
+/** A permit's evidence as `--json` reports it: everything but the chain result, which is the report's own top level. */
+export function permitReport(permit: PermitEvidence): Omit<PermitEvidence, 'chain'> {
+  const { chain: _chain, ...report } = permit;
+  return report;
+}
+
+/** Who wrote a permit entry, in one phrase. */
+function actorPhrase(actor: PermitEvidenceActor | null): string {
+  if (actor === null) return 'an actor the entry does not name';
+  const who = actor.oidcSub !== null
+    ? `${actor.oidcSub}${actor.oidcIss !== null ? ` (${actor.oidcIss})` : ''}`
+    : `${actor.role ?? 'key'} ${actor.ownerId ?? actor.keyId ?? 'unknown'}`;
+  return actor.onBehalfOf !== null ? `${who}, on behalf of ${actor.onBehalfOf.sub} (${actor.onBehalfOf.iss})` : who;
+}
+
+/**
+ * The permit section of the text report: the action, who asked, who decided,
+ * each use, and the named checks over the chain, with the same check names
+ * as `GET /v1/records/{id}/permit-evidence`.
+ */
+export function permitLines(permit: PermitEvidence): string[] {
+  const lines = ['', `Permit: ${permit.overall === 'consistent' ? 'CONSISTENT' : 'INCONSISTENT'}${permit.status !== null ? `, ${permit.status}` : ''}`];
+  if (permit.actionDigest !== null) lines.push(`       Action digest: ${permit.actionDigest}`);
+  const requester = permit.requestedBy;
+  if (requester !== null) {
+    const subject = typeof requester['subject'] === 'string' ? requester['subject'] : JSON.stringify(requester);
+    const issuer = typeof requester['issuer'] === 'string' ? ` (${requester['issuer']})` : '';
+    lines.push(`       Requested by: ${subject}${issuer}`);
+  }
+  if (permit.request !== null) {
+    lines.push(`       Created: ${permit.request.requestedAt ?? 'at a time the entry does not give'} by ${actorPhrase(permit.request.actor)}`);
+  }
+  const d = permit.decision;
+  lines.push(
+    d.outcome === 'none'
+      ? '       Decision: none'
+      : `       Decision: ${d.outcome}${d.decidedAt !== null ? ` ${d.decidedAt}` : ''} by ${actorPhrase(d.actor)}` +
+          (d.statement !== null ? `: ${JSON.stringify(d.statement)}` : ''),
+  );
+  if (d.outcome === 'approved') {
+    lines.push(`       Approval: ${d.redemptionsAllowed ?? 'an unstated number of'} use(s)${d.deadline !== null ? `, until ${d.deadline}` : ''}`);
+  }
+  for (const r of permit.redemptions) {
+    lines.push(`       Use ${r.redemptionNumber ?? '?'}: ${r.redeemedAt ?? 'at a time the entry does not give'}, request ${r.requestId ?? 'unnamed'}`);
+  }
+  if (permit.revocation !== null) {
+    lines.push(
+      `       Revoked:${permit.revocation.revokedAt !== null ? ` ${permit.revocation.revokedAt}` : ''} by ${actorPhrase(permit.revocation.actor)}` +
+        (permit.revocation.reason !== null ? `: ${JSON.stringify(permit.revocation.reason)}` : ''),
+    );
+  }
+  if (permit.expiry !== null) {
+    lines.push(`       Expired:${permit.expiry.expiredAt !== null ? ` ${permit.expiry.expiredAt}` : ''}${permit.expiry.previousStatus !== null ? ` (was ${permit.expiry.previousStatus})` : ''}`);
+  }
+  for (const c of permit.checks) lines.push(`       ${c.passed ? 'ok  ' : 'FAIL'}  ${c.name}: ${c.detail}`);
+  for (const n of permit.notChecked) lines.push(`       --    ${n.name}: ${n.detail}`);
+  return lines;
 }
 
 /**
