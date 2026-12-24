@@ -87,6 +87,13 @@ function harness(
 const authOf = (call: { init: RequestInit }) => (call.init.headers as Record<string, string>).Authorization;
 
 describe('token source', () => {
+  it('sends a UUID agent id in lowercase, the spelling the Server takes in a body', async () => {
+    const h = harness();
+    const credential = new OidcCertCredential({ source: commandSource(), agentId: '01A0B338-29A7-7FCF-B03D-AB26C1145356' });
+    await new ApiClient('https://api.test', credential).request('GET', '/v1/records');
+    expect((h.exchanges[0] as { agentId?: string }).agentId).toBe('01a0b338-29a7-7fcf-b03d-ab26c1145356');
+  });
+
   it('a command printing a fixed JWT drives one exchange with the exact body shape', async () => {
     const h = harness();
     const credential = new OidcCertCredential({ source: commandSource(), agentId: 'agent-uuid' });

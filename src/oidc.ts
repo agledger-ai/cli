@@ -212,6 +212,11 @@ async function appendAgentKey(path: string, entry: { publicKeyJwk: AgentPublicKe
   }
 }
 
+/** A UUID in lowercase; anything else as given. */
+function lowercaseUuid(value: string | undefined): string | undefined {
+  return value !== undefined && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value) ? value.toLowerCase() : value;
+}
+
 /** The mint instant a cert JWS signs as `iat`, in milliseconds, or undefined when it carries none. */
 function mintedAt(certJws: string): number | undefined {
   try {
@@ -435,7 +440,8 @@ export class OidcCertCredential {
 
   constructor(options: OidcCertCredentialOptions) {
     this.source = options.source;
-    this.agentId = options.agentId || undefined;
+    // The Server takes a UUID in a JSON body in lowercase only.
+    this.agentId = lowercaseUuid(options.agentId) || undefined;
     this.agentKeysFile = options.agentKeysFile || undefined;
     this.refreshFraction = options.refreshFraction ?? 0.5;
     this.log = options.log ?? (() => {});
