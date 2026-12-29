@@ -95,10 +95,10 @@ describe('agledger verify on a permit export', () => {
     expect(report['permit']).toMatchObject({ status: null, lastEntryStatus: 'APPROVED', tail: { pinned: false, lastPosition: 2 } });
     const shown = permitLines(verifyPermitEvidence(cutAfterApproval()) as PermitEvidence).join('\n');
     expect(shown).toContain('Permit: CONSISTENT, APPROVED at the last entry this export holds (entry 2); a later entry is not ruled out');
-    expect(shown).toContain('verify with --expected-entry-count set to the number of entries the Server reports');
+    expect(shown).toContain('a checkpoint shows the chain was at least that long, not that it ends there. Verify with --expected-entry-count set to the number of entries the Server reports');
     expect(shown).not.toContain('was not denied, revoked or expired');
     // The count the Server reports pins the end: the true count fails the cut export, and a count that matches gives the status.
-    expect(run(file, '--expected-entry-count', '3')).toMatchObject({ exitCode: 1, report: { verdict: 'failed' } });
+    expect(run(file, '--expected-entry-count', '3')).toMatchObject({ exitCode: 1, report: { verdict: 'failed', permit: { status: null, lastEntryStatus: 'APPROVED', tail: { pinned: false, by: null } } } });
     expect(run(file, '--expected-entry-count', '2').report['permit']).toMatchObject({ status: 'APPROVED', tail: { pinned: true, by: 'expected_entry_count' } });
     const pinned = permitLines(verifyPermitEvidence(cutAfterApproval(), { expectedEntryCount: 2 }) as PermitEvidence);
     expect(pinned[1]).toBe('Permit: CONSISTENT, APPROVED');

@@ -164,7 +164,8 @@ exits 3 as on any export, with `permit.overall: "unproven"`.
 
 The permit's status is reported when the export's end is held: give
 `--expected-entry-count <n>` (the number of entries the Server reports for the
-record), or use an export whose embedded checkpoint signs its last entry. A
+record). A signed checkpoint shows the chain was at least that long, not that
+it ends there. A
 chain cut from its end still verifies entry by entry, so without either the
 report gives the status at the last entry it holds and says a later entry,
 such as a revocation, is not ruled out; `permit.status` is `null` and
