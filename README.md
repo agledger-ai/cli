@@ -154,8 +154,21 @@ action digest, who asked, who decided and when, each use of the approval, and
 named checks under the names `GET /v1/records/<id>/permit-evidence` uses
 (`chain_intact`, `decider_is_separate`, `action_digest_consistent`,
 `redemptions_within_approval`, `redemption_numbers_complete`,
-`no_redemption_after_end`). It is the `permit` object in the JSON report, and
-a failed check exits 1.
+`no_redemption_after_end`). It is the `permit` object in the JSON report.
+
+A permit's export is judged as a permit. A failed check reads `FAIL`
+(`verdict: "failed"`, `valid: false`) and exits 1, on a chain whose every
+signature verifies under your pin too: that is the export a holder of the
+vault key can write, and the checks are what read it. A pin that is not met
+exits 3 as on any export, with `permit.overall: "unproven"`.
+
+The permit's status is reported when the export's end is held: give
+`--expected-entry-count <n>` (the number of entries the Server reports for the
+record), or use an export whose embedded checkpoint signs its last entry. A
+chain cut from its end still verifies entry by entry, so without either the
+report gives the status at the last entry it holds and says a later entry,
+such as a revocation, is not ruled out; `permit.status` is `null` and
+`permit.lastEntryStatus` carries that last status.
 
 An export is held to more when you give it more:
 

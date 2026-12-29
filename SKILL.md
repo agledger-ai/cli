@@ -35,7 +35,7 @@ A permit is a record of a type whose lifecycle is `permit`. The agent in front o
 2. `agledger api GET '/v1/records/search?awaitingActor=approver'`: the approver's queue (scope profile `agent-approver`).
 3. `agledger api POST /v1/records/{id}/approve --data '{"note":"..."}'`, or `/deny --data '{"reason":"..."}'`: the decision. `/revoke` ends a pending or approved permit early.
 4. `agledger api POST /v1/records/{id}/redeem --data '{"actionDigest":"<from step 1>","requestId":"<one id per use>"}'`: use the approval, then run the action. The same `requestId` again returns the same answer with `replayed: true`.
-5. `agledger api GET /v1/records/{id}/permit-evidence`: the action, who asked, who decided, every use, and named checks over the signed chain. `agledger verify` on the permit's audit export runs the same checks offline and reports them as `permit`.
+5. `agledger api GET /v1/records/{id}/permit-evidence`: the action, who asked, who decided, every use, and named checks over the signed chain. It takes a key with scope `audit:read` (an admin key, or an agent key granted it); the `agent-checker` and `agent-approver` profiles of steps 1 to 4 answer 403. `agledger verify` on the permit's audit export runs the same checks offline and reports them as `permit`: a failed check reads `FAIL` (`verdict: "failed"`, exit 1) on a chain that verifies too. Give `--expected-entry-count <n>` (the entry count the Server reports for the record) to get `permit.status`; without it the status is `null`, `permit.lastEntryStatus` is the last one the export holds, and a later entry such as a revocation is not ruled out.
 
 ## Ways to pass a body
 - `--data '{"k":"v"}'`: raw JSON string (agent-friendly)

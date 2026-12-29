@@ -591,6 +591,28 @@ describe('login + logout + config', () => {
     rmSync(home, { recursive: true, force: true });
   });
 
+  it('logout removes a cached OIDC cert when no profile is stored, with and without --all', () => {
+    for (const command of ['logout --all --json', 'logout --json']) {
+      const home = isolatedHome();
+      const certs = join(home, '.agledger', 'oidc-certs');
+      mkdirSync(certs, { recursive: true });
+      writeFileSync(join(certs, 'abc.json'), '{"cert":"c","privateKey":"k"}');
+      const result = run(command, { HOME: home });
+      expect(result.exitCode).toBe(0);
+      expect(parseJson(result)).toMatchObject({ loggedOut: true, removedCertCache: true });
+      expect(existsSync(certs)).toBe(false);
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it('logout --all with no profile and no cached cert exits 2', () => {
+    const home = isolatedHome();
+    const result = run('logout --all --json', { HOME: home });
+    expect(result.exitCode).toBe(2);
+    expect(String(parseJson(result).message)).toContain('no OIDC cert is cached');
+    rmSync(home, { recursive: true, force: true });
+  });
+
   it('logout with no profiles at all exits 2 rather than reporting success', () => {
     const home = isolatedHome();
     const result = run('logout --json', { HOME: home });

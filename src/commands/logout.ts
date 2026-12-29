@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import { Flags } from '../cli/index.js';
 import { BaseCommand, ErrorCode, ExitCode } from '../base.js';
 import { certCacheDir, getProfile, readConfig, writeConfig } from '../util/config.js';
@@ -5,7 +6,7 @@ import { clearCertCache } from '../oidc.js';
 
 export default class Logout extends BaseCommand {
   static override description =
-    'Remove a stored profile from ~/.agledger/config.json: the active profile, the one named by --profile, or every profile with --all. Also deletes the OIDC certs cached in ~/.agledger/oidc-certs. Exits 2 when there is no such profile to remove. Removing the active profile leaves none active: pick another with `config use`.';
+    'Remove a stored profile from ~/.agledger/config.json: the active profile, the one named by --profile, or every profile with --all. Also deletes the OIDC certs cached in ~/.agledger/oidc-certs, including when no profile is stored (a sign-in through AGLEDGER_OIDC_TOKEN_CMD alone). Exits 2 when there is no such profile and no cached cert to remove. Removing the active profile leaves none active: pick another with `config use`.';
 
   static override examples = [
     'agledger logout',
@@ -25,17 +26,20 @@ export default class Logout extends BaseCommand {
 
     if (flags.all) {
       const removed = Object.keys(config.profiles);
-      if (removed.length === 0) {
+      // A caller that signs in through AGLEDGER_OIDC_TOKEN_CMD stores no
+      // profile and still has a cert and its private key cached.
+      const certsCached = existsSync(certCacheDir());
+      if (removed.length === 0 && !certsCached) {
         this.failWith(
           ErrorCode.MISSING_INPUT,
-          'No profiles are stored, so nothing was removed.',
+          'No profiles are stored and no OIDC cert is cached, so nothing was removed.',
           ExitCode.USAGE_ERROR,
           'Run `agledger login` to store one.',
         );
       }
-      writeConfig({ profiles: {} });
+      if (removed.length > 0) writeConfig({ profiles: {} });
       await clearCertCache(certCacheDir());
-      this.output({ loggedOut: true, removedProfiles: removed });
+      this.output({ loggedOut: true, removedProfiles: removed, removedCertCache: certsCached });
       return;
     }
 
@@ -43,6 +47,12 @@ export default class Logout extends BaseCommand {
     // that is the one a plain logout removes. Removing nothing is an error,
     // not a quiet success: the caller would otherwise stay logged in.
     const name = flags.profile ?? config.activeProfile;
+    // With no profile to remove, the cached cert is what the caller is signed in with.
+    if (!name && existsSync(certCacheDir())) {
+      await clearCertCache(certCacheDir());
+      this.output({ loggedOut: true, profile: null, activeProfile: null, removedCertCache: true });
+      return;
+    }
     if (!name) {
       this.failWith(
         ErrorCode.MISSING_INPUT,

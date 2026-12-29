@@ -8,7 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 
-- `agledger verify` on a permit's audit export reports the permit's evidence beside the chain result: the action digest, who asked, who decided and when, each use of the approval, and the named checks `GET /v1/records/{id}/permit-evidence` runs, computed offline from the signed entries. `--json` carries it as `permit`; a failed check exits 1.
+- `agledger verify` on a permit's audit export reports the permit's evidence beside the chain result: the action digest, who asked, who decided and when, each use of the approval, and the named checks `GET /v1/records/{id}/permit-evidence` runs, computed offline from the signed entries. `--json` carries it as `permit`. A failed check reads `FAIL` (`verdict: "failed"`, `valid: false`, exit 1), on a chain whose signatures verify under the pin too. A pin that is not met exits 3 with `permit.overall: "unproven"`. `permit.status` is given when `--expected-entry-count` or a verified embedded checkpoint holds the export's last entry, or an entry ended the permit; `permit.lastEntryStatus` is what the last entry held sets.
 
 ### Fixed
 
@@ -16,9 +16,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 - An agent id given in uppercase (`AGLEDGER_OIDC_AGENT_ID`) is sent in lowercase on the cert exchange. A Server that takes a UUID in a JSON body in lowercase only refused the exchange with 400.
 - An OIDC cert is refreshed on time against a Server that starts the cert's validity before its mint. The CLI measured the cert's lifetime from `cert.issuedAt`, which such a Server sets 30 seconds before the mint, so it could hold a cert up to 30 seconds past its end and pay a 401 and a second exchange. The lifetime is now measured from the `iat` the cert signs.
 
+- `agledger logout` and `agledger logout --all` delete the cached OIDC cert and its private key when no profile is stored, the state a sign-in through `AGLEDGER_OIDC_TOKEN_CMD` alone leaves. They exited 2 with "No profiles are stored" and left `~/.agledger/oidc-certs` in place.
+
 ### Changed
 
-- npm keywords. The README says that `agledger verify` reads the HTML export as well as the JSON one.
+- npm keywords. The README says that `agledger verify` reads the HTML export as well as the JSON one. SKILL.md names the scope `GET /v1/records/{id}/permit-evidence` takes (`audit:read`).
 
 ## [4.0.1] - 2026-12-16
 
