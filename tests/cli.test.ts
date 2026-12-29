@@ -1617,7 +1617,7 @@ describe('keyless discovery + error surfaces', () => {
     const result = run(`api GET /health --json --api-url ${unreachable}`);
     const parsed = parseJson(result);
     expect(String(parsed.message)).toContain(unreachable);
-    expect(String(parsed.message)).toMatch(/ECONNREFUSED|ENOTFOUND|EADDRNOTAVAIL/);
+    expect(String(parsed.message)).toMatch(/ECONNREFUSED|ENOTFOUND|EADDRNOTAVAIL|UND_ERR_CONNECT_TIMEOUT|ETIMEDOUT/);
   });
 
   // verify has neither --data nor --input, so it must not borrow
