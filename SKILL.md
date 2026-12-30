@@ -30,7 +30,7 @@ agledger api <METHOD> <PATH> [--data JSON | --input FILE | -F key=value | -f key
 6. Most API responses carry `nextSteps`; follow them when present. Listing pages, `GET /v1/schemas` and `GET /v1/admin/orgs` carry none.
 
 ## Permits: approval before an action
-A permit is a record of a type whose lifecycle is `permit`. The agent in front of an action proposes it, an approver that is neither that agent nor the party that asked decides, and the proposing agent uses the approval just before the action runs.
+A permit is a record of a type whose lifecycle is `permit` (Server 4.2.0 or later). The agent in front of an action proposes it, an approver that is neither that agent nor the party that asked decides, and the proposing agent uses the approval just before the action runs.
 1. `agledger api POST /v1/records --data '{"type":"<permit type>","requestedBy":{"subject":"user:alice@example.com"},"criteria":{...}}'`: propose the action (scope profile `agent-checker`). The response carries `status: PENDING_APPROVAL` and the `actionDigest` to redeem with.
 2. `agledger api GET '/v1/records/search?awaitingActor=approver'`: the approver's queue (scope profile `agent-approver`).
 3. `agledger api POST /v1/records/{id}/approve --data '{"note":"..."}'`, or `/deny --data '{"reason":"..."}'`: the decision. `/revoke` ends a pending or approved permit early.

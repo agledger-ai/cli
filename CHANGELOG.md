@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [4.1.0] - 2026-12-24
 
+Built for AGLedger Server 4.2.0. Permits need a 4.2.0 Server; everything else works with the same Servers as 4.0.1.
+
 ### Added
 
 - `agledger verify` on a permit's audit export reports the permit's evidence beside the chain result: the action digest, who asked, who decided and when, each use of the approval, and the named checks `GET /v1/records/{id}/permit-evidence` runs, computed offline from the signed entries. `--json` carries it as `permit`. A failed check reads `FAIL` (`verdict: "failed"`, `valid: false`, exit 1), on a chain whose signatures verify under the pin too. A pin that is not met exits 3 with `permit.overall: "unproven"`. `permit.status` is given when the export meets the `--expected-entry-count` you give, or an entry ended the permit (a denial, a revocation, an expiry or its last redemption); `permit.lastEntryStatus` is what the last entry held sets. Both are read from a chain that verifies and are `null` on one that does not.
