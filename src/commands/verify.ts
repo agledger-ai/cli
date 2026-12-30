@@ -1585,13 +1585,14 @@ export function entryCountLine(
   if (checkpoint.state === 'verified' && checkpoint.position !== null && held !== undefined) {
     return held < checkpoint.position
       ? `Entry count: ${held} where the signed checkpoint at position ${checkpoint.position} anchors ${checkpoint.position}.`
-      : `Entry count: held to the signed checkpoint at position ${checkpoint.position}; ${held - checkpoint.position} newer than it.`;
+      : `Entry count: at least ${checkpoint.position}, held by the signed checkpoint at position ${checkpoint.position}; ${held - checkpoint.position} here newer than it. A checkpoint is a floor: entries written after the last one here are not ruled out.`;
   }
   const hold = 'Hold it to a count you took out of band with --expected-entry-count.';
   if (count.expectedEntries !== null) {
+    const unheld = checkpoint.state === 'failed' ? `the checkpoint here at position ${checkpoint.position ?? '?'} failed` : 'no signed checkpoint here holds the count';
     return held !== undefined && held < count.expectedEntries
-      ? `Entry count: ${held} where the export states expectedEntries ${count.expectedEntries}, unsigned: no signed checkpoint here holds it.`
-      : `Entry count: ${held ?? 'the chain'}; the export states expectedEntries ${count.expectedEntries}, unsigned: no signed checkpoint here holds the count, so a chain cut from the end with it edited would pass. ${hold}`;
+      ? `Entry count: ${held} where the export states expectedEntries ${count.expectedEntries}, unsigned: ${unheld}.`
+      : `Entry count: ${held ?? 'the chain'}; the export states expectedEntries ${count.expectedEntries}, unsigned: ${unheld}, so a chain cut from the end with it edited would pass. ${hold}`;
   }
   if (count.statedEntries !== null) {
     return held !== undefined && held < count.statedEntries

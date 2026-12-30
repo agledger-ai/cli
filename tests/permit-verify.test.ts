@@ -84,7 +84,7 @@ describe('agledger verify on a permit export', () => {
     expect(permit).toMatchObject({ overall: 'unproven', failedChecks: [] });
     expect(permit.checks.find((c) => c.name === 'chain_intact')).toMatchObject({ passed: false, outcome: 'not_established' });
     const lines = permitLines(verifyPermitEvidence(exported(), { trustAnchors: [pin] }) as PermitEvidence);
-    expect(lines[1]).toMatch(/^Permit: NOT PROVEN, /);
+    expect(lines[1]).toBe('Permit: NOT PROVEN');
     expect(lines.filter((l) => l.startsWith('       ?     chain_intact: '))).toHaveLength(1);
     expect(lines.filter((l) => l.startsWith('       FAIL  '))).toHaveLength(0);
   });
@@ -96,13 +96,13 @@ describe('agledger verify on a permit export', () => {
     const shown = permitLines(verifyPermitEvidence(cutAfterApproval()) as PermitEvidence).join('\n');
     expect(shown).toContain('Permit: CONSISTENT, APPROVED at the last entry this export holds (entry 2); a later entry is not ruled out');
     expect(shown).toContain('a checkpoint shows the chain was at least that long, not that it ends there. Verify with --expected-entry-count set to the number of entries the Server reports');
-    expect(shown).not.toContain('was not denied, revoked or expired');
+    expect(shown).not.toContain('was not denied');
     // The count the Server reports pins the end: the true count fails the cut export, and a count that matches gives the status.
-    expect(run(file, '--expected-entry-count', '3')).toMatchObject({ exitCode: 1, report: { verdict: 'failed', permit: { status: null, lastEntryStatus: 'APPROVED', tail: { pinned: false, by: null } } } });
+    expect(run(file, '--expected-entry-count', '3')).toMatchObject({ exitCode: 1, report: { verdict: 'failed', permit: { status: null, lastEntryStatus: null, tail: { pinned: false, by: null } } } });
     expect(run(file, '--expected-entry-count', '2').report['permit']).toMatchObject({ status: 'APPROVED', tail: { pinned: true, by: 'expected_entry_count' } });
     const pinned = permitLines(verifyPermitEvidence(cutAfterApproval(), { expectedEntryCount: 2 }) as PermitEvidence);
     expect(pinned[1]).toBe('Permit: CONSISTENT, APPROVED');
-    expect(pinned.join('\n')).toContain('The permit was not denied, revoked or expired.');
+    expect(pinned.join('\n')).toContain('The permit was not denied, revoked, expired or used up.');
   });
 
   it('exits 1 and names the failed check when the export was changed', () => {
@@ -131,7 +131,7 @@ describe('the permit section of the text report', () => {
 
   it('says who asked, who decided, each use and every check', () => {
     const lines = permitLines(permit);
-    expect(lines[1]).toBe('Permit: CONSISTENT, REDEEMED at the last entry this export holds (entry 3); a later entry is not ruled out');
+    expect(lines[1]).toBe('Permit: CONSISTENT, REDEEMED');
     expect(lines).toContain(`       Action digest: ${permit.actionDigest}`);
     expect(lines).toContain('       Requested by: user:alice@example.com (https://idp.example.com)');
     expect(lines.find((l) => l.startsWith('       Decision: '))).toBe(
